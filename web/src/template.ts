@@ -30,6 +30,7 @@ export function jsonLd(config: SiteConfig) {
         "@id": `${site}/#website`,
         url: `${site}/`,
         name: config.siteName,
+        alternateName: ["Pepsiman Desktop Mascot", "Pepsiman 1998", "Desktop Character: Pepsiman New Blue Model"],
         description: config.description,
         inLanguage: "en",
       },
@@ -40,6 +41,7 @@ export function jsonLd(config: SiteConfig) {
         description:
           "Reverse-engineered rebuild of the 1998 Windows desktop toy Pepsiman New Blue Model: a WebAssembly engine for the browser and a native macOS app.",
         codeRepository: config.repoUrl,
+        license: "https://opensource.org/licenses/MIT",
         programmingLanguage: ["Rust", "Swift", "TypeScript"],
         targetProduct: [{ "@id": `${site}/#web-app` }, { "@id": `${site}/#mac-app` }],
       },
