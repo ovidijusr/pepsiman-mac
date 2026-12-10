@@ -5,7 +5,7 @@
  *   PORT=8080 HOST=0.0.0.0 bun run web/server.ts
  *
  * Serves pre-compressed .gz siblings when the client accepts gzip, sends
- * application/wasm for the engine, and caches hashed bundles for a year.
+ * application/wasm for the engine, and caches hashed files for a year.
  */
 import { extname, join, normalize, resolve, sep } from "node:path";
 
@@ -26,14 +26,12 @@ const TYPES: Record<string, string> = {
   ".ico": "image/x-icon",
   ".bmp": "image/bmp",
   ".png": "image/png",
-  ".wav": "audio/wav",
-  ".bac": "application/octet-stream",
-  ".tra": "application/octet-stream",
-  ".mot": "text/plain; charset=shift_jis",
-  ".tbd": "text/plain; charset=shift_jis",
+  ".mp3": "audio/mpeg",
+  ".pack": "application/octet-stream",
 };
 
-const HASHED = /-[a-z0-9]{8,}\.(js|css)(\.map)?$/;
+// Bundles are name-<hash>.js/css; the pack and sprite sheet are name.<hash>.pack/png.
+const HASHED = /(-[a-z0-9]{8,}\.(js|css)(\.map)?|\.[0-9a-f]{10}\.(pack|png))$/;
 
 function cacheControl(path: string): string {
   if (HASHED.test(path)) return "public, max-age=31536000, immutable";

@@ -3,15 +3,18 @@
  *
  *   bun run web/build.ts
  *
- * Bundles src/main.ts + src/styles.css, copies only the runtime assets the
- * engine and the desktop need, copies pepsi_wasm.wasm if it has been built,
+ * Bundles src/main.ts + src/styles.css, packs the engine data into one file,
+ * transcodes the sounds to MP3 (needs ffmpeg), stitches the palette sprite
+ * sheet, copies pepsi_wasm.wasm if it has been built,
  * writes index.html (SEO + JSON-LD), robots.txt, sitemap.xml and 404.html,
  * then pre-compresses text and bitmap files as .gz siblings for server.ts.
  */
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { config } from "./config.ts";
+import { spriteSheet } from "./sprite.ts";
 import type { AssetManifest, AssetRef, NamedAssetRef } from "./src/manifest.ts";
+import { unpackCore, type PackEntry } from "./src/pack.ts";
 import { renderPixelIcons } from "./src/pixel-icons.ts";
 import { jsonLd, renderIndexHtml } from "./src/template.ts";
 
@@ -20,7 +23,7 @@ const ROOT = resolve(WEB, "..");
 const ASSETS = join(ROOT, "assets");
 const DIST = join(WEB, "dist");
 const WASM_SRC = process.env.PEPSI_WASM ? resolve(process.env.PEPSI_WASM) : join(ROOT, "wasm/target/wasm32-unknown-unknown/release/pepsi_wasm.wasm");
-const GZIP_EXT = new Set([".html", ".js", ".css", ".svg", ".json", ".xml", ".txt", ".wasm", ".bmp", ".bac", ".tra", ".mot", ".tbd", ".ico", ".map"]);
+const GZIP_EXT = new Set([".html", ".js", ".css", ".svg", ".json", ".xml", ".txt", ".wasm", ".bmp", ".ico", ".map", ".pack"]);
 
 const t0 = performance.now();
 const notes: string[] = [];
@@ -63,42 +66,102 @@ const styleUrl = basename(entryOut(".css").path);
 
 // ---- 3. runtime assets ---------------------------------------------------------------------------
 const PEPSI = join(ASSETS, "blue pepsi");
-const pepsiFiles = await readdir(PEPSI);
-
-const bac = await copy(join(PEPSI, "pepsiman.bac"), "assets/blue pepsi/pepsiman.bac");
-const bmp0 = await copy(join(PEPSI, "pepsi(blue).bmp"), "assets/blue pepsi/pepsi(blue).bmp");
-const bmp1 = await copy(join(PEPSI, "pepsi(blue)2.bmp"), "assets/blue pepsi/pepsi(blue)2.bmp");
-const mot = await copy(join(PEPSI, "figure.mot"), "assets/blue pepsi/figure.mot");
-const tbd = await copy(join(ASSETS, "blue pepsi.tbd"), "assets/blue pepsi.tbd");
-
+const pepsiFiles = (await readdir(PEPSI)).sort();
 const stem = (f: string) => basename(f, extname(f)).toLowerCase();
-const tra: NamedAssetRef[] = [];
-const wav: NamedAssetRef[] = [];
-for (const f of pepsiFiles.sort()) {
-  const ext = extname(f).toLowerCase();
-  if (ext !== ".tra" && ext !== ".wav") continue;
-  const ref = { name: stem(f), ...(await copy(join(PEPSI, f), `assets/blue pepsi/${f}`)) };
-  (ext === ".tra" ? tra : wav).push(ref);
+const load = async (path: string): Promise<Buffer> => {
+  const file = Bun.file(path);
+  if (!(await file.exists())) fail(`missing asset ${relative(ROOT, path)}`);
+  return Buffer.from(await file.arrayBuffer());
+};
+/** Write `bytes` as <name>.<content hash>.<ext>, which server.ts caches forever. */
+async function writeHashed(dir: string, name: string, ext: string, bytes: Buffer): Promise<AssetRef> {
+  const hash = new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 10);
+  const rel = join(dir, `${name}.${hash}.${ext}`);
+  await mkdir(join(DIST, dir), { recursive: true });
+  await Bun.write(join(DIST, rel), bytes);
+  return { url: urlOf(rel), size: bytes.byteLength };
+}
+
+/** Runs of (u32le offset, u32le length, bytes) that turn `base` into `target`. */
+function makeDelta(base: Buffer, target: Buffer): Buffer {
+  if (base.length !== target.length) fail("the two body textures differ in size, so the delta patch cannot be used");
+  const parts: Buffer[] = [];
+  for (let i = 0; i < target.length; i++) {
+    if (base[i] === target[i]) continue;
+    let end = i + 1;
+    // A new run costs 8 header bytes, so carry gaps shorter than that inside this one.
+    for (let j = end; j < target.length && j - end < 8; j++) if (base[j] !== target[j]) end = j + 1;
+    const head = Buffer.alloc(8);
+    head.writeUInt32LE(i, 0);
+    head.writeUInt32LE(end - i, 4);
+    parts.push(head, target.subarray(i, end));
+    i = end - 1;
+  }
+  return Buffer.concat(parts);
+}
+
+const bac = await load(join(PEPSI, "pepsiman.bac"));
+const bmp0 = await load(join(PEPSI, "pepsi(blue).bmp"));
+const bmp1 = await load(join(PEPSI, "pepsi(blue)2.bmp"));
+const mot = await load(join(PEPSI, "figure.mot"));
+const tbd = await load(join(ASSETS, "blue pepsi.tbd"));
+const tra: { name: string; bytes: Buffer }[] = [];
+for (const f of pepsiFiles) {
+  if (extname(f).toLowerCase() === ".tra") tra.push({ name: stem(f), bytes: await load(join(PEPSI, f)) });
 }
 if (tra.length !== 30) notes.push(`expected 30 .TRA clips, found ${tra.length}`);
-const expectedWavs = ["ac1", "ac4b", "ac8", "end", "pusyu", "start", "xac16x10"];
-const missingWavs = expectedWavs.filter((n) => !wav.some((w) => w.name === n));
-if (missingWavs.length) fail(`missing WAVs: ${missingWavs.join(", ")}`);
+
+const delta = makeDelta(bmp0, bmp1);
+const packed: [string, Buffer][] = [
+  ["bac", bac], ["bmp0", bmp0], ["bmp1.delta", delta], ["tbd", tbd], ["mot", mot],
+  ...tra.map((t): [string, Buffer] => [`tra:${t.name}`, t.bytes]),
+];
+let offset = 0;
+const entries = packed.map(([name, bytes]): PackEntry => {
+  const entry: PackEntry = [name, offset, bytes.length];
+  offset += bytes.length;
+  return entry;
+});
+const packBytes = Buffer.concat(packed.map(([, bytes]) => bytes));
+const pack = await writeHashed("", "pepsi-core", "pack", packBytes);
+
+// Unpack with the browser's own code and require every file back byte for byte.
+const back = unpackCore(packBytes, entries);
+const pairs: [string, Uint8Array | undefined, Buffer][] = [
+  ["pepsiman.bac", back.bac, bac],
+  ["pepsi(blue).bmp", back.bmp[0], bmp0],
+  ["pepsi(blue)2.bmp", back.bmp[1], bmp1],
+  ["blue pepsi.tbd", back.tbd, tbd],
+  ["figure.mot", back.mot, mot],
+  ...tra.map((t, i): [string, Uint8Array | undefined, Buffer] => [`${t.name}.TRA`, back.tra[i]?.bytes, t.bytes]),
+];
+for (const [name, got, want] of pairs) {
+  if (!got || Buffer.compare(got, want) !== 0) fail(`pack round trip changed ${name}`);
+}
+
+const AUDIO = ["ac1", "ac4b", "ac8", "end", "pusyu", "start", "xac16x10"];
+const audio: NamedAssetRef[] = [];
+await mkdir(join(DIST, "assets/audio"), { recursive: true });
+for (const name of AUDIO) {
+  const src = pepsiFiles.find((f) => f.toLowerCase() === `${name}.wav`) ?? fail(`missing WAV: ${name}`);
+  const rel = `assets/audio/${name}.mp3`;
+  const ff = Bun.spawnSync(["ffmpeg", "-v", "error", "-y", "-i", join(PEPSI, src),
+    "-codec:a", "libmp3lame", "-b:a", "96k", "-ac", "1", join(DIST, rel)]);
+  if (!ff.success) fail(`ffmpeg failed on ${src}: ${ff.stderr.toString().trim()}`);
+  audio.push({ name, url: urlOf(rel), size: Bun.file(join(DIST, rel)).size });
+}
 
 for (const ico of ["active.ico", "inactive.ico", "bluepepsi.ico", "dc_pepsi.ico"]) {
   await copy(join(ASSETS, ico), `assets/${ico}`);
 }
 
-const menu: Record<string, string> = {};
-for (const f of (await readdir(join(ASSETS, "menu"))).sort()) {
-  const m = /^T(\d+)([UDFX])\.bmp$/i.exec(f);
-  if (!m) continue;
-  const ref = await copy(join(ASSETS, "menu", f), `assets/menu/${f}`);
-  menu[`T${m[1]}${m[2]!.toUpperCase()}`] = ref.url;
-}
-for (let i = 1; i <= 12; i++) {
-  if (!menu[`T${i}U`] || !menu[`T${i}D`]) fail(`missing palette bitmap T${i}U/T${i}D`);
-}
+const faces = (face: "U" | "D") => Promise.all(Array.from({ length: 12 }, async (_, i) => {
+  const name = `T${i + 1}${face}.bmp`;
+  return { name, bmp: await load(join(ASSETS, "menu", name)) };
+}));
+const sheet = await writeHashed("assets/menu", "palette-sheet", "png", spriteSheet([await faces("U"), await faces("D")]));
+// The Start menu uses two of the faces as item icons; they load only when it opens.
+for (const f of ["T1U.bmp", "T12U.bmp"]) await copy(join(ASSETS, "menu", f), `assets/menu/${f}`);
 
 // ---- 4. engine ---------------------------------------------------------------------------------
 let wasm: AssetRef | null = null;
@@ -126,18 +189,13 @@ const hasOgImage = await Bun.file(join(PUBLIC, config.ogImagePath)).exists();
 if (!hasOgImage) notes.push(`no web/public/${config.ogImagePath}: og:image/twitter:image omitted (add a 1200×630 screenshot to enable)`);
 
 // ---- 6. manifest + HTML ------------------------------------------------------------------------
-const engineFiles = [bac, bmp0, bmp1, tbd, mot, ...tra, ...wav, ...(wasm ? [wasm] : [])];
 const manifest: AssetManifest = {
   wasm,
-  bac,
-  bmp: [bmp0, bmp1],
-  tbd,
-  mot,
-  tra,
-  wav,
-  menu,
+  pack: { ...pack, entries },
+  audio,
+  paletteSheet: sheet.url,
   icons: { active: "assets/active.ico", inactive: "assets/inactive.ico" },
-  totalBytes: engineFiles.reduce((n, f) => n + f.size, 0),
+  totalBytes: pack.size + (wasm?.size ?? 0),
 };
 
 const html = renderIndexHtml({ config, scriptUrl, styleUrl, manifest, hasOgImage });
@@ -204,7 +262,7 @@ checks.push(["JSON-LD parses (WebSite + SoftwareSourceCode + 2× SoftwareApplica
 
 const manMatch = /<script type="application\/json" id="pepsi-manifest">([\s\S]*?)<\/script>/.exec(html);
 let manOk = false;
-try { manOk = JSON.parse(manMatch?.[1] ?? "").tra.length === tra.length; } catch { /* reported below */ }
+try { manOk = JSON.parse(manMatch?.[1] ?? "").pack.entries.length === packed.length; } catch { /* reported below */ }
 checks.push(["inline asset manifest parses", manOk]);
 checks.push(["<main> with <h1> in ReadMe", /<main[^>]*>[\s\S]*<h1>[\s\S]*<\/main>/.test(html)]);
 checks.push(["repo + download links in <main>", (() => {
@@ -226,7 +284,43 @@ for await (const p of walk(DIST)) {
 const mb = (n: number) => `${(n / 1024 / 1024).toFixed(2)} MB`;
 console.log(`built web/dist in ${Math.round(performance.now() - t0)} ms`);
 console.log(`  ${distFiles} files, ${mb(distBytes)} (engine payload ${mb(manifest.totalBytes)}, gzip siblings save ${mb(gzSaved)})`);
-console.log(`  ${scriptUrl}, ${styleUrl}, ${tra.length} TRA, ${wav.length} WAV, ${Object.keys(menu).length} palette bitmaps`);
+console.log(`  ${scriptUrl}, ${styleUrl}, ${decodeURIComponent(pack.url)} (${pairs.length} files, verified byte for byte; bmp2 patch ${delta.length} bytes)`);
+console.log(`  ${audio.length} MP3 (${(audio.reduce((n, a) => n + a.size, 0) / 1024).toFixed(0)} KB, lazy), ${decodeURIComponent(sheet.url)} (${sheet.size} bytes)`);
+
+// ---- 10. critical path: what the page requests before Pepsiman can draw ------------------------------
+async function sizes(paths: string[]): Promise<{ n: number; raw: number; wire: number }> {
+  let raw = 0, wire = 0;
+  for (const p of paths) {
+    const size = Bun.file(p).size;
+    const gz = Bun.file(`${p}.gz`);
+    raw += size;
+    wire += (await gz.exists()) ? gz.size : size;
+  }
+  return { n: paths.length, raw, wire };
+}
+const kb = (n: number) => `${(n / 1024).toFixed(0)} KB`;
+const shell = ["index.html", scriptUrl, styleUrl, ...(wasm ? ["pepsi_wasm.wasm"] : []),
+  "assets/dc_pepsi.ico", "assets/active.ico", "assets/inactive.ico",
+  "icons/text-file.svg", "icons/floppy.svg", "icons/shortcut-folder.svg"].map((f) => join(DIST, f));
+// "before" = the unpacked layout this build replaces, sized from the original files.
+const oldData = [
+  ...["pepsiman.bac", "pepsi(blue).bmp", "pepsi(blue)2.bmp", "figure.mot"].map((f) => join(PEPSI, f)),
+  join(ASSETS, "blue pepsi.tbd"),
+  ...pepsiFiles.filter((f) => /\.(tra|wav)$/i.test(f)).map((f) => join(PEPSI, f)),
+  ...(await faces("U")).map((f) => join(ASSETS, "menu", f.name)),
+];
+let oldRaw = 0, oldWire = 0;
+for (const p of oldData) {
+  const bytes = await load(p);
+  oldRaw += bytes.length;
+  const gz = Bun.gzipSync(new Uint8Array(bytes), { level: 9 }).byteLength;
+  oldWire += !/\.wav$/i.test(p) && gz < bytes.length * 0.9 ? gz : bytes.length;
+}
+const now = await sizes([...shell, join(DIST, decodeURIComponent(pack.url)), join(DIST, decodeURIComponent(sheet.url))]);
+const base = await sizes(shell);
+console.log("  critical path (file bytes, no HTTP headers):");
+console.log(`    before: ${base.n + oldData.length} requests, ${kb(base.raw + oldRaw)} raw, ${kb(base.wire + oldWire)} gzipped`);
+console.log(`    after:  ${now.n} requests, ${kb(now.raw)} raw, ${kb(now.wire)} gzipped`);
 console.log(`  engine: ${wasm ? `pepsi_wasm.wasm (${(wasm.size / 1024).toFixed(0)} KB)` : "MISSING"}`);
 for (const [label, ok] of checks) console.log(`  ${ok ? "ok  " : "FAIL"} ${label}`);
 for (const n of notes) console.log(`  note: ${n}`);

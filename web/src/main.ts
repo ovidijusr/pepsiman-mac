@@ -56,10 +56,11 @@ const trayImg = trayIcon.querySelector("img")!;
 const startButton = $<HTMLButtonElement>("#start-button");
 const manifest = readInlineManifest();
 
-const sounds = new SoundBank();
+const sounds = new SoundBank(manifest.audio);
 sounds.setMuted(prefs.get("muted", "false") === "true");
 
-let sizeStep = Number(prefs.get("sizeStep", "5")) || 5;
+// Default 2.5× as in the original; phones start at the smallest size so he fits beside the text.
+let sizeStep = Number(prefs.get("sizeStep", window.innerWidth < 700 ? "1" : "5")) || 5;
 let assets: LoadedAssets | null = null;
 let loadFailure: string | null = null;
 let loading: Promise<void> | null = null;
@@ -98,7 +99,7 @@ const wm = new WindowManager(desktop, $("#task-buttons"), {
 
 // ---- Pepsiman --------------------------------------------------------------------------------
 
-const palette = new Palette($("#palette-grid"), manifest.menu, (a: PaletteAction) => {
+const palette = new Palette($("#palette-grid"), manifest.paletteSheet, (a: PaletteAction) => {
   if (a.kind === "trick") runtime.trick(a.key);
   else if (a.kind === "size") runtime.requestSize(a.step);
   else quitPepsiman();
@@ -150,16 +151,14 @@ async function launchPepsiman(): Promise<void> {
       if (!assets) {
         setStatus({ text: "Loading Pepsiman New Blue Model…", progress: 0 });
         wm.open("status", { focus: false });
-        assets = await loadAssets(manifest, sounds, (f, label) =>
+        assets = await loadAssets(manifest, (f, label) =>
           setStatus({ text: `Loading ${label}…`, progress: f }));
       }
-      await runtime.start(assets, sizeStep);
+      await runtime.start(assets, sizeStep, homePoint());
       wm.hide("status");
       trayIcon.hidden = false;
       if (prefs.get("menuDialog", "true") === "true") wm.open("palette", { focus: false });
-      // The 1998 app starts Active (its frame takes focus at launch). With no pointer seen yet
-      // (touch screens, or a mouse that hasn't moved) there is nothing to chase, so let him wander.
-      if (runtime.hasCursor) wakePepsiman();
+      wakePepsiman(); // the 1998 app starts Active: its frame takes focus at launch
     } catch (err) {
       console.error("[pepsiman]", err);
       loadFailure = err instanceof EngineMissingError
@@ -172,6 +171,15 @@ async function launchPepsiman(): Promise<void> {
     }
   })();
   return loading;
+}
+
+/** Where he runs before the pointer has been seen: open desktop, clear of the ReadMe. */
+function homePoint(): { x: number; y: number } {
+  const w = desktop.clientWidth, h = desktop.clientHeight;
+  if (isNarrow(w)) return { x: Math.min(w - 24, PALETTE_W + 40), y: h - 10 };
+  const readme = wm.get("readme")!.el;
+  const right = readme.hidden ? w : readme.offsetLeft;
+  return { x: Math.round((110 + right) / 2), y: Math.round(h * 0.7) };
 }
 
 /** Make him Active, the way clicking him or the tray icon does. */
@@ -311,7 +319,7 @@ function startMenu(): MenuEntry[] {
     { label: "&GitHub Source", icon: "icons/shortcut-folder.svg", action: () => openIcon("github") },
     "-",
     { label: "&About Pepsiman…", icon: "assets/dc_pepsi.ico", action: () => wm.open("about") },
-    { label: "Sh&ut Down Pepsiman…", icon: "assets/inactive.ico", disabled: !runtime.running, action: quitPepsiman },
+    { label: "Sh&ut Down Pepsiman…", icon: "assets/menu/T12U.bmp", disabled: !runtime.running, action: quitPepsiman },
   ];
 }
 

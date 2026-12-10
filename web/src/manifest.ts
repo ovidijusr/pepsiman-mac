@@ -1,4 +1,5 @@
 /** Shape of the asset list build.ts inlines into index.html (#pepsi-manifest). */
+import type { PackEntry } from "./pack.ts";
 
 export interface AssetRef {
   /** URL relative to the page, already percent-encoded. */
@@ -14,14 +15,14 @@ export interface NamedAssetRef extends AssetRef {
 
 export interface AssetManifest {
   wasm: AssetRef | null;
-  bac: AssetRef;
-  bmp: [AssetRef, AssetRef];
-  tbd: AssetRef;
-  mot: AssetRef;
-  tra: NamedAssetRef[];
-  wav: NamedAssetRef[];
-  menu: Record<string, string>;
+  /** Every engine data file in one download (src/pack.ts). */
+  pack: AssetRef & { entries: PackEntry[] };
+  /** Fetched in the background after the first frame. */
+  audio: NamedAssetRef[];
+  /** 384×64 sheet: T1..T12 across, U faces above D faces. */
+  paletteSheet: string;
   icons: { active: string; inactive: string };
+  /** Bytes the progress bar counts: engine + pack. */
   totalBytes: number;
 }
 

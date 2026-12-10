@@ -4,26 +4,26 @@
  *
  * Browsers keep an AudioContext suspended until the first user gesture, so
  * a sound requested before that (start.wav at launch) is held briefly and
- * played on unlock if it is still fresh.
+ * played on unlock if it is still fresh. Clips download lazily, so the same
+ * holds for a sound requested before its file has arrived.
  */
 const PENDING_TTL_MS = 2500;
 
 export class SoundBank {
   private ctx: AudioContext | null = null;
   private buffers = new Map<string, AudioBuffer>();
+  private urls: Map<string, string>;
+  private loading = new Map<string, Promise<void>>();
   private current: AudioBufferSourceNode | null = null;
   private pending: { name: string; at: number } | null = null;
   muted = false;
 
-  constructor() {
+  constructor(clips: { name: string; url: string }[]) {
+    this.urls = new Map(clips.map((c) => [c.name, c.url]));
     const unlock = () => {
       const ctx = this.context();
       if (!ctx || ctx.state === "running") return;
-      ctx.resume().then(() => {
-        const p = this.pending;
-        this.pending = null;
-        if (p && performance.now() - p.at < PENDING_TTL_MS) this.play(p.name);
-      }, () => {});
+      ctx.resume().then(() => this.flush(), () => {});
     };
     for (const type of ["pointerdown", "keydown", "touchend"] as const) {
       window.addEventListener(type, unlock, { capture: true, passive: true });
@@ -38,26 +38,48 @@ export class SoundBank {
     return this.ctx;
   }
 
-  async add(name: string, bytes: ArrayBuffer): Promise<void> {
+  /** Download and decode every clip in the background. */
+  prefetch(): void {
+    for (const name of this.urls.keys()) void this.load(name);
+  }
+
+  private load(name: string): Promise<void> {
+    const url = this.urls.get(name);
     const ctx = this.context();
-    if (!ctx) return;
-    try {
-      // decodeAudioData detaches its input, so hand it a copy.
-      this.buffers.set(name, await ctx.decodeAudioData(bytes.slice(0)));
-    } catch (err) {
-      console.warn(`[pepsiman] could not decode ${name}.wav`, err);
+    if (!url || !ctx) return Promise.resolve();
+    let job = this.loading.get(name);
+    if (!job) {
+      job = (async () => {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        this.buffers.set(name, await ctx.decodeAudioData(await res.arrayBuffer()));
+        this.flush();
+      })().catch((err) => {
+        this.loading.delete(name); // try again next time it is wanted
+        console.warn(`[pepsiman] could not load ${name}.mp3`, err);
+      });
+      this.loading.set(name, job);
     }
+    return job;
   }
 
   play(name: string): void {
     if (this.muted) return;
+    this.stop();
+    this.pending = { name, at: performance.now() };
+    if (this.buffers.has(name)) this.flush();
+    else void this.load(name);
+  }
+
+  /** Start the pending sound once it is both downloaded and allowed to play. */
+  private flush(): void {
+    const p = this.pending;
     const ctx = this.context();
-    const buf = this.buffers.get(name);
-    if (!ctx || !buf) return;
-    if (ctx.state !== "running") {
-      this.pending = { name, at: performance.now() };
-      return;
-    }
+    if (!p || !ctx) return;
+    if (performance.now() - p.at >= PENDING_TTL_MS) { this.pending = null; return; }
+    const buf = this.buffers.get(p.name);
+    if (!buf || ctx.state !== "running") return;
+    this.pending = null;
     this.stop();
     const src = ctx.createBufferSource();
     src.buffer = buf;

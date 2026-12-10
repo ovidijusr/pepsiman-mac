@@ -7,6 +7,7 @@
  * to Active mode + dragging, as CCharacterWnd did in 1998.
  */
 import type { AssetManifest, AssetRef } from "./manifest.ts";
+import { unpackCore, type CoreFiles } from "./pack.ts";
 import type { SoundBank } from "./audio.ts";
 
 /** 60 / 1.75 ms: the steady-state period of CPepsiApp::OnIdle (specs/behavior.md §1). */
@@ -68,13 +69,8 @@ export class EngineMissingError extends Error {
 }
 
 /** Everything fetched once; kept so "Pepsiman" can be relaunched after Quit without re-downloading. */
-export interface LoadedAssets {
+export interface LoadedAssets extends CoreFiles {
   module: WebAssembly.Module;
-  bac: Uint8Array;
-  bmp: [Uint8Array, Uint8Array];
-  tbd: Uint8Array;
-  mot: Uint8Array;
-  tra: { name: string; bytes: Uint8Array }[];
 }
 
 async function fetchBytes(ref: AssetRef, onBytes: (n: number) => void): Promise<Uint8Array> {
@@ -102,12 +98,12 @@ async function fetchBytes(ref: AssetRef, onBytes: (n: number) => void): Promise<
 }
 
 /**
- * Fetch the engine and every runtime asset in parallel.
+ * Fetch the engine and the asset pack in parallel. Sounds are not part of this:
+ * the runtime asks for them after the first frame.
  * `onProgress` gets a 0..1 fraction of uncompressed bytes received.
  */
 export async function loadAssets(
   manifest: AssetManifest,
-  sounds: SoundBank,
   onProgress: (fraction: number, label: string) => void,
 ): Promise<LoadedAssets> {
   if (!manifest.wasm) {
@@ -123,18 +119,9 @@ export async function loadAssets(
   const wasmBytesP = fetchBytes(manifest.wasm, tick("pepsi_wasm.wasm")).catch((err) => {
     throw new EngineMissingError(String(err instanceof Error ? err.message : err));
   });
-  const [wasmBytes, bac, bmp0, bmp1, tbd, mot, tra] = await Promise.all([
+  const [wasmBytes, pack] = await Promise.all([
     wasmBytesP,
-    fetchBytes(manifest.bac, tick("pepsiman.bac")),
-    fetchBytes(manifest.bmp[0], tick("pepsi(blue).bmp")),
-    fetchBytes(manifest.bmp[1], tick("pepsi(blue)2.bmp")),
-    fetchBytes(manifest.tbd, tick("blue pepsi.tbd")),
-    fetchBytes(manifest.mot, tick("figure.mot")),
-    Promise.all(manifest.tra.map(async (t) => ({ name: t.name, bytes: await fetchBytes(t, tick(`${t.name}.TRA`)) }))),
-    Promise.all(manifest.wav.map(async (w) => {
-      const bytes = await fetchBytes(w, tick(`${w.name}.wav`));
-      await sounds.add(w.name, bytes.buffer as ArrayBuffer);
-    })),
+    fetchBytes(manifest.pack, tick("Pepsiman data")),
   ]);
 
   let module: WebAssembly.Module;
@@ -143,7 +130,7 @@ export async function loadAssets(
   } catch (err) {
     throw new EngineMissingError(`pepsi_wasm.wasm did not compile: ${err instanceof Error ? err.message : err}`);
   }
-  return { module, bac, bmp: [bmp0, bmp1], tbd, mot, tra };
+  return { module, ...unpackCore(pack, manifest.pack.entries) };
 }
 
 /**
@@ -176,6 +163,7 @@ export class PepsiRuntime {
   private decoder = new TextDecoder();
 
   private raf = 0;
+  private prefetched = false;
   private lastFrame = 0;
   private acc = 0;
 
@@ -219,7 +207,16 @@ export class PepsiRuntime {
   // ---- lifecycle -------------------------------------------------------------------------
 
   /** Instantiate a fresh engine from already-fetched assets and start ticking. */
-  async start(assets: LoadedAssets, sizeStep: number): Promise<void> {
+  /**
+   * `home` stands in for the pointer until a real one is seen. Without it the
+   * engine's target starts at (0, 0) and he walks into the top-left corner.
+   */
+  async start(assets: LoadedAssets, sizeStep: number, home: { x: number; y: number }): Promise<void> {
+    if (!this.hasCursor) {
+      this.cursorX = home.x;
+      this.cursorY = home.y;
+      this.hasCursor = true;
+    }
     const instance = await WebAssembly.instantiate(assets.module, importStubs(assets.module));
     const ex = instance.exports as unknown as PepsiExports;
     const missing = REQUIRED_EXPORTS.filter((k) => !(k in ex));
@@ -345,6 +342,11 @@ export class PepsiRuntime {
     while (this.acc >= TICK_MS) {
       this.tick();
       this.acc -= TICK_MS;
+      // Sounds stay off the boot path: ask for them once something is on screen.
+      if (!this.prefetched) {
+        this.prefetched = true;
+        setTimeout(() => this.sounds.prefetch(), 0);
+      }
       if (!this.running) return;
     }
     this.raf = requestAnimationFrame(this.frame);

@@ -1,6 +1,6 @@
 /**
  * The floating 6×2 "MenuDialog" (resource 262): twelve CBitmapButtons using
- * the original T1..T12 U/D bitmaps, laid out with no gaps (behavior.md §10.4).
+ * the original T1..T12 U/D bitmaps (one sprite sheet, see sprite.ts), laid out with no gaps (behavior.md §10.4).
  */
 import type { TrickKey } from "./pepsi-runtime.ts";
 
@@ -26,10 +26,38 @@ export const PALETTE_BUTTONS: ButtonSpec[] = [
   { index: 12, tip: "Quit (Ctrl+Q)", action: { kind: "quit" } },
 ];
 
-export class Palette {
-  private faces = new Map<number, { up: string; down: string; flipped: boolean; el: HTMLImageElement }>();
+/**
+ * Cut the sheet back into its 32×32 faces: [column][0 = U, 1 = D]. The buttons
+ * stay <img>s because CSS background-position samples neighbouring pixels at
+ * fractional zoom (150%), which visibly distorts the bitmaps.
+ */
+async function sliceSheet(url: string): Promise<[up: string, down: string][]> {
+  const sheet = new Image();
+  sheet.src = url;
+  await sheet.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 32;
+  const ctx = canvas.getContext("2d")!;
+  const cut = (col: number, row: number) => {
+    ctx.clearRect(0, 0, 32, 32);
+    ctx.drawImage(sheet, col * 32, row * 32, 32, 32, 0, 0, 32, 32);
+    return canvas.toDataURL();
+  };
+  return PALETTE_BUTTONS.map((_, col) => [cut(col, 0), cut(col, 1)]);
+}
 
-  constructor(grid: HTMLElement, menu: Record<string, string>, onAction: (a: PaletteAction) => void) {
+interface Face { up: string; down: string; pressed: boolean; flipped: boolean; el: HTMLImageElement }
+
+/** CBitmapButton: holding a button inverts whichever face it is resting on. */
+function showFace(f: Face): void {
+  const src = f.pressed !== f.flipped ? f.down : f.up;
+  if (src) f.el.src = src;
+}
+
+export class Palette {
+  private faces = new Map<number, Face>();
+
+  constructor(grid: HTMLElement, sheetUrl: string, onAction: (a: PaletteAction) => void) {
     for (const spec of PALETTE_BUTTONS) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -37,20 +65,18 @@ export class Palette {
       btn.dataset.tip = spec.tip;
       btn.setAttribute("aria-label", spec.tip);
       const img = document.createElement("img");
-      const up = menu[`T${spec.index}U`] ?? "";
-      const down = menu[`T${spec.index}D`] ?? up;
-      img.src = up;
       img.width = 32;
       img.height = 32;
       img.alt = "";
       img.draggable = false;
       btn.appendChild(img);
-      const face = { up, down, flipped: false, el: img };
+      const face: Face = { up: "", down: "", pressed: false, flipped: false, el: img };
       this.faces.set(spec.index, face);
 
       // CBitmapButton shows the D face while held and fires on release inside the button.
       const showPressed = (pressed: boolean) => {
-        img.src = pressed !== face.flipped ? face.down : face.up;
+        face.pressed = pressed;
+        showFace(face);
       };
       btn.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
@@ -78,6 +104,12 @@ export class Palette {
       btn.addEventListener("click", (e) => { if (e.detail === 0) onAction(spec.action); });
       grid.appendChild(btn);
     }
+    sliceSheet(sheetUrl).then((cut) => {
+      for (const [index, face] of this.faces) {
+        [face.up, face.down] = cut[index - 1]!;
+        showFace(face);
+      }
+    }, (err) => console.warn("[pepsiman] could not load the palette bitmaps", err));
   }
 
   /**
@@ -93,6 +125,6 @@ export class Palette {
     const f = this.faces.get(index);
     if (!f) return;
     f.flipped = flipped;
-    f.el.src = flipped ? f.down : f.up;
+    showFace(f);
   }
 }

@@ -116,7 +116,7 @@ export function renderIndexHtml({ config, scriptUrl, styleUrl, manifest, hasOgIm
 ${jsonForScript(jsonLd(config))}
   </script>
 
-${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" type="application/wasm" crossorigin>\n` : ""}  <link rel="stylesheet" href="${styleUrl}">
+${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" type="application/wasm" crossorigin>\n  <link rel="preload" href="${manifest.pack.url}" as="fetch" crossorigin>\n` : ""}  <link rel="stylesheet" href="${styleUrl}">
   <script type="module" src="${scriptUrl}"></script>
 </head>
 <body>
@@ -207,7 +207,7 @@ ${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" 
           <img src="icons/floppy.svg" width="32" height="32" alt="">
           <div>
             <p><strong>Pepsiman New Blue Model for macOS</strong></p>
-            <p>A native app for the menu bar, built from the same reverse-engineered engine.</p>
+            <p>A native menu-bar app, written from the same reverse-engineered specification as this page.</p>
             <ul class="spec-list">
               <li>${esc(config.macRequirements.os)}</li>
               <li>${esc(config.macRequirements.cpu)}</li>
