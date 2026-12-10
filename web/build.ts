@@ -1,0 +1,233 @@
+/**
+ * Static build → web/dist/
+ *
+ *   bun run web/build.ts
+ *
+ * Bundles src/main.ts + src/styles.css, copies only the runtime assets the
+ * engine and the desktop need, copies pepsi_wasm.wasm if it has been built,
+ * writes index.html (SEO + JSON-LD), robots.txt, sitemap.xml and 404.html,
+ * then pre-compresses text and bitmap files as .gz siblings for server.ts.
+ */
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { config } from "./config.ts";
+import type { AssetManifest, AssetRef, NamedAssetRef } from "./src/manifest.ts";
+import { renderPixelIcons } from "./src/pixel-icons.ts";
+import { jsonLd, renderIndexHtml } from "./src/template.ts";
+
+const WEB = import.meta.dir;
+const ROOT = resolve(WEB, "..");
+const ASSETS = join(ROOT, "assets");
+const DIST = join(WEB, "dist");
+const WASM_SRC = process.env.PEPSI_WASM ? resolve(process.env.PEPSI_WASM) : join(ROOT, "wasm/target/wasm32-unknown-unknown/release/pepsi_wasm.wasm");
+const GZIP_EXT = new Set([".html", ".js", ".css", ".svg", ".json", ".xml", ".txt", ".wasm", ".bmp", ".bac", ".tra", ".mot", ".tbd", ".ico", ".map"]);
+
+const t0 = performance.now();
+const notes: string[] = [];
+const fail = (msg: string): never => { console.error(`build: ${msg}`); process.exit(1); };
+
+/** Percent-encode each path segment ("blue pepsi/pepsi(blue).bmp" → "blue%20pepsi/pepsi(blue).bmp"). */
+const urlOf = (rel: string) => rel.split("/").map(encodeURIComponent).join("/");
+
+async function copy(src: string, destRel: string): Promise<AssetRef> {
+  const file = Bun.file(src);
+  if (!(await file.exists())) fail(`missing asset ${relative(ROOT, src)}`);
+  const dest = join(DIST, destRel);
+  await mkdir(dirname(dest), { recursive: true });
+  await Bun.write(dest, file);
+  return { url: urlOf(destRel), size: file.size };
+}
+
+// ---- 1. clean ----------------------------------------------------------------------------------
+await rm(DIST, { recursive: true, force: true });
+await mkdir(DIST, { recursive: true });
+
+// ---- 2. bundle JS + CSS -------------------------------------------------------------------------
+const bundle = await Bun.build({
+  entrypoints: [join(WEB, "src/main.ts"), join(WEB, "src/styles.css")],
+  outdir: DIST,
+  target: "browser",
+  format: "esm",
+  minify: true,
+  sourcemap: "linked",
+  naming: { entry: "[name]-[hash].[ext]", asset: "[name]-[hash].[ext]" },
+});
+if (!bundle.success) {
+  for (const log of bundle.logs) console.error(log);
+  fail("bundling failed");
+}
+const entryOut = (ext: string) =>
+  bundle.outputs.find((o) => o.kind !== "sourcemap" && o.path.endsWith(ext)) ?? fail(`no ${ext} entry output`);
+const scriptUrl = basename(entryOut(".js").path);
+const styleUrl = basename(entryOut(".css").path);
+
+// ---- 3. runtime assets ---------------------------------------------------------------------------
+const PEPSI = join(ASSETS, "blue pepsi");
+const pepsiFiles = await readdir(PEPSI);
+
+const bac = await copy(join(PEPSI, "pepsiman.bac"), "assets/blue pepsi/pepsiman.bac");
+const bmp0 = await copy(join(PEPSI, "pepsi(blue).bmp"), "assets/blue pepsi/pepsi(blue).bmp");
+const bmp1 = await copy(join(PEPSI, "pepsi(blue)2.bmp"), "assets/blue pepsi/pepsi(blue)2.bmp");
+const mot = await copy(join(PEPSI, "figure.mot"), "assets/blue pepsi/figure.mot");
+const tbd = await copy(join(ASSETS, "blue pepsi.tbd"), "assets/blue pepsi.tbd");
+
+const stem = (f: string) => basename(f, extname(f)).toLowerCase();
+const tra: NamedAssetRef[] = [];
+const wav: NamedAssetRef[] = [];
+for (const f of pepsiFiles.sort()) {
+  const ext = extname(f).toLowerCase();
+  if (ext !== ".tra" && ext !== ".wav") continue;
+  const ref = { name: stem(f), ...(await copy(join(PEPSI, f), `assets/blue pepsi/${f}`)) };
+  (ext === ".tra" ? tra : wav).push(ref);
+}
+if (tra.length !== 30) notes.push(`expected 30 .TRA clips, found ${tra.length}`);
+const expectedWavs = ["ac1", "ac4b", "ac8", "end", "pusyu", "start", "xac16x10"];
+const missingWavs = expectedWavs.filter((n) => !wav.some((w) => w.name === n));
+if (missingWavs.length) fail(`missing WAVs: ${missingWavs.join(", ")}`);
+
+for (const ico of ["active.ico", "inactive.ico", "bluepepsi.ico", "dc_pepsi.ico"]) {
+  await copy(join(ASSETS, ico), `assets/${ico}`);
+}
+
+const menu: Record<string, string> = {};
+for (const f of (await readdir(join(ASSETS, "menu"))).sort()) {
+  const m = /^T(\d+)([UDFX])\.bmp$/i.exec(f);
+  if (!m) continue;
+  const ref = await copy(join(ASSETS, "menu", f), `assets/menu/${f}`);
+  menu[`T${m[1]}${m[2]!.toUpperCase()}`] = ref.url;
+}
+for (let i = 1; i <= 12; i++) {
+  if (!menu[`T${i}U`] || !menu[`T${i}D`]) fail(`missing palette bitmap T${i}U/T${i}D`);
+}
+
+// ---- 4. engine ---------------------------------------------------------------------------------
+let wasm: AssetRef | null = null;
+if (await Bun.file(WASM_SRC).exists()) {
+  wasm = await copy(WASM_SRC, "pepsi_wasm.wasm");
+} else {
+  notes.push(`pepsi_wasm.wasm not found at ${relative(ROOT, WASM_SRC)}: the page builds, and shows a "not available yet" dialog instead of Pepsiman`);
+}
+
+// ---- 5. pixel icons + public/ ------------------------------------------------------------------
+for (const [name, svg] of Object.entries(renderPixelIcons())) {
+  await Bun.write(join(DIST, "icons", name), svg);
+}
+const PUBLIC = join(WEB, "public");
+async function copyTree(dir: string): Promise<void> {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".")) continue;
+    const src = join(dir, entry.name);
+    if (entry.isDirectory()) await copyTree(src);
+    else await copy(src, relative(PUBLIC, src));
+  }
+}
+await copyTree(PUBLIC);
+const hasOgImage = await Bun.file(join(PUBLIC, config.ogImagePath)).exists();
+if (!hasOgImage) notes.push(`no web/public/${config.ogImagePath}: og:image/twitter:image omitted (add a 1200×630 screenshot to enable)`);
+
+// ---- 6. manifest + HTML ------------------------------------------------------------------------
+const engineFiles = [bac, bmp0, bmp1, tbd, mot, ...tra, ...wav, ...(wasm ? [wasm] : [])];
+const manifest: AssetManifest = {
+  wasm,
+  bac,
+  bmp: [bmp0, bmp1],
+  tbd,
+  mot,
+  tra,
+  wav,
+  menu,
+  icons: { active: "assets/active.ico", inactive: "assets/inactive.ico" },
+  totalBytes: engineFiles.reduce((n, f) => n + f.size, 0),
+};
+
+const html = renderIndexHtml({ config, scriptUrl, styleUrl, manifest, hasOgImage });
+await Bun.write(join(DIST, "index.html"), html);
+
+await Bun.write(join(DIST, "404.html"), `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Not found — ${config.siteName}</title><meta name="robots" content="noindex">
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#000080;color:#fff;font:16px/1.5 "Lucida Console",Monaco,monospace}main{max-width:36em;padding:24px}a{color:#fff}h1{display:inline-block;margin:0 0 1em;padding:0 6px;background:#c0c0c0;color:#000080;font-size:inherit}</style>
+</head><body><main><h1>Pepsiman</h1>
+<p>A fatal exception 404 has occurred: this page does not exist.</p>
+<p>Press any link to continue. <a href="/">Back to the desktop</a></p></main></body></html>
+`);
+
+// ---- 7. robots + sitemap -----------------------------------------------------------------------
+const today = new Date().toISOString().slice(0, 10);
+await Bun.write(join(DIST, "robots.txt"), `User-agent: *\nAllow: /\n\nSitemap: ${config.siteUrl}/sitemap.xml\n`);
+await Bun.write(join(DIST, "sitemap.xml"), `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>${config.siteUrl}/</loc>
+    <lastmod>${today}</lastmod>
+  </url>
+</urlset>
+`);
+
+// ---- 8. pre-compress ------------------------------------------------------------------------------
+async function* walk(dir: string): AsyncGenerator<string> {
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) yield* walk(p);
+    else yield p;
+  }
+}
+let gzSaved = 0;
+for await (const p of walk(DIST)) {
+  if (!GZIP_EXT.has(extname(p).toLowerCase())) continue;
+  const raw = new Uint8Array(await Bun.file(p).arrayBuffer());
+  const gz = Bun.gzipSync(raw, { level: 9 });
+  if (gz.byteLength < raw.byteLength * 0.9) {
+    await Bun.write(`${p}.gz`, gz);
+    gzSaved += raw.byteLength - gz.byteLength;
+  }
+}
+
+// ---- 9. self-checks ----------------------------------------------------------------------------------
+const checks: [string, boolean][] = [];
+const unescape = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const title = unescape(/<title>([^<]*)<\/title>/.exec(html)?.[1] ?? "");
+const desc = unescape(/<meta name="description" content="([^"]*)"/.exec(html)?.[1] ?? "");
+checks.push([`title ${[...title].length} chars (≤60)`, [...title].length > 0 && [...title].length <= 60]);
+checks.push([`description ${[...desc].length} chars (≤155)`, [...desc].length > 0 && [...desc].length <= 155]);
+checks.push(["canonical link", html.includes(`<link rel="canonical" href="${config.siteUrl}/">`)]);
+
+const ldMatch = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(html);
+let ldOk = false;
+try {
+  const parsed = JSON.parse(ldMatch?.[1] ?? "");
+  ldOk = JSON.stringify(parsed) === JSON.stringify(jsonLd(config)) &&
+    parsed["@graph"].some((n: { "@type": string }) => n["@type"] === "WebSite") &&
+    parsed["@graph"].filter((n: { "@type": string }) => n["@type"] === "SoftwareApplication").length === 2;
+} catch { /* reported below */ }
+checks.push(["JSON-LD parses (WebSite + SoftwareSourceCode + 2× SoftwareApplication)", ldOk]);
+
+const manMatch = /<script type="application\/json" id="pepsi-manifest">([\s\S]*?)<\/script>/.exec(html);
+let manOk = false;
+try { manOk = JSON.parse(manMatch?.[1] ?? "").tra.length === tra.length; } catch { /* reported below */ }
+checks.push(["inline asset manifest parses", manOk]);
+checks.push(["<main> with <h1> in ReadMe", /<main[^>]*>[\s\S]*<h1>[\s\S]*<\/main>/.test(html)]);
+checks.push(["repo + download links in <main>", (() => {
+  const main = /<main[\s\S]*<\/main>/.exec(html)?.[0] ?? "";
+  return main.includes(`href="${config.repoUrl}"`) && main.includes(`href="${config.macDownloadUrl}"`);
+})()]);
+const sitemap = await Bun.file(join(DIST, "sitemap.xml")).text();
+checks.push(["sitemap.xml has one <loc> = canonical", /<urlset xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/.test(sitemap) && sitemap.includes(`<loc>${config.siteUrl}/</loc>`)]);
+const robots = await Bun.file(join(DIST, "robots.txt")).text();
+checks.push(["robots.txt allows all + sitemap", robots.includes("Allow: /") && robots.includes(`Sitemap: ${config.siteUrl}/sitemap.xml`)]);
+
+let distBytes = 0, distFiles = 0;
+for await (const p of walk(DIST)) {
+  if (p.endsWith(".gz")) continue;
+  distBytes += (await stat(p)).size;
+  distFiles++;
+}
+
+const mb = (n: number) => `${(n / 1024 / 1024).toFixed(2)} MB`;
+console.log(`built web/dist in ${Math.round(performance.now() - t0)} ms`);
+console.log(`  ${distFiles} files, ${mb(distBytes)} (engine payload ${mb(manifest.totalBytes)}, gzip siblings save ${mb(gzSaved)})`);
+console.log(`  ${scriptUrl}, ${styleUrl}, ${tra.length} TRA, ${wav.length} WAV, ${Object.keys(menu).length} palette bitmaps`);
+console.log(`  engine: ${wasm ? `pepsi_wasm.wasm (${(wasm.size / 1024).toFixed(0)} KB)` : "MISSING"}`);
+for (const [label, ok] of checks) console.log(`  ${ok ? "ok  " : "FAIL"} ${label}`);
+for (const n of notes) console.log(`  note: ${n}`);
+if (checks.some(([, ok]) => !ok)) process.exit(1);

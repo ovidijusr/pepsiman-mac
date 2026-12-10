@@ -1,0 +1,14 @@
+.build/
+.swiftpm/
+.DS_Store
+dist/
+wasm/target/
+web/dist/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+oracle/tmp/
+oracle/goldens/
+oracle/poses/
+oracle/logs/
+oracle/blit_*.png
+oracle/probe.log

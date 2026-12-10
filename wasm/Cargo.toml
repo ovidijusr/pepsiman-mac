@@ -1,0 +1,21 @@
+[package]
+name = "pepsi-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "pepsi_wasm"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[dev-dependencies]
+png = "0.17"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

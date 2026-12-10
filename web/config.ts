@@ -1,0 +1,24 @@
+/**
+ * Site-wide settings. Edit here before deploying; build.ts, index.html,
+ * robots.txt, sitemap.xml and the in-page links all read from this file.
+ */
+export const config = {
+  /** Public origin, no trailing slash. Placeholder until the final domain is confirmed. */
+  siteUrl: "https://pepsiman.ovi.lt",
+  repoUrl: "https://github.com/ovidijusr/pepsiman-mac",
+  macDownloadUrl: "https://github.com/ovidijusr/pepsiman-mac/releases/latest",
+  macDirectDmgLabel: "Download for macOS (Apple Silicon)",
+
+  siteName: "Pepsiman New Blue Model",
+  title: "Pepsiman (1998) in the Browser — Win95 Desktop & macOS Port",
+  description:
+    "Pepsiman New Blue Model, the 1998 Windows desktop toy, rebuilt in WebAssembly on a Win95-style desktop. Play it here or get the native macOS app.",
+  /** Optional 1200×630 social preview. Drop a file at web/public/og.png and it is picked up. */
+  ogImagePath: "og.png",
+  macRequirements: {
+    os: "macOS 14 or later",
+    cpu: "Apple Silicon (M1 or newer)",
+  },
+} as const;
+
+export type SiteConfig = typeof config;

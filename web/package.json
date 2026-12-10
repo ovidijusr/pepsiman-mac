@@ -1,0 +1,10 @@
+{
+  "name": "pepsiman-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun run build.ts",
+    "serve": "bun run server.ts",
+    "dev": "bun run build.ts && bun run server.ts"
+  }
+}
