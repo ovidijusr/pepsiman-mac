@@ -192,7 +192,8 @@ ${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" 
 
           <h2>Source code</h2>
           <p>The reverse-engineering notes, the WebAssembly engine, the macOS app and this page are on GitHub:
-          <a href="${esc(config.repoUrl)}">${esc(config.repoUrl.replace(/^https:\/\//, ""))}</a>.</p>
+          <a href="${esc(config.repoUrl)}">${esc(config.repoUrl.replace(/^https:\/\//, ""))}</a>. There is also a short
+          <a href="https://ovi.lt/log/pepsiman-1998-desktop-toy/">write-up on ovi.lt</a>.</p>
 
           <h2>Credits</h2>
           <p>Pepsiman and Pepsi are trademarks of PepsiCo. The original program is by Orsen. This is a

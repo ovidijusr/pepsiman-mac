@@ -4,6 +4,7 @@ A reverse-engineered, pixel-exact native **macOS (AppKit)** and **WebAssembly (R
 
 - **Live Win95 Browser Demo:** https://pepsiman.ovi.lt
 - **macOS Download (Signed & Notarized, Apple Silicon):** [Latest Release](https://github.com/ovidijusr/pepsiman-mac/releases/latest)
+- **Write-up:** https://ovi.lt/log/pepsiman-1998-desktop-toy/
 
 ## Highlights
 - **Pixel-exact to the 1998 Windows binary:** Verified against a deterministic 300-tick Frida capture of the original `blue pepsi.exe` — **300/300 frames exact (0 mismatched pixels out of 1,770,533)** and **0.0 max error** across 900 skeletal pose matrices.
