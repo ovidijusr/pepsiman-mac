@@ -129,7 +129,7 @@ function setStatus(opts: { text: string; progress?: number; error?: boolean }): 
     (bar.firstElementChild as HTMLElement).style.width = `${pct}%`;
   }
   $("#status-buttons").hidden = !opts.error;
-  $<HTMLImageElement>("#status-icon").src = opts.error ? "icons/warning.svg" : "assets/dc_pepsi.ico";
+  $<HTMLImageElement>("#status-icon").src = opts.error ? manifest.icons.warning : manifest.icons.dcPepsi;
   win.el.classList.toggle("error", !!opts.error);
 }
 
@@ -307,19 +307,19 @@ function trayMenu(): MenuEntry[] {
 
 function startMenu(): MenuEntry[] {
   return [
-    { label: "&Pepsiman", icon: "assets/dc_pepsi.ico", action: () => openIcon("pepsiman") },
-    { label: "&Tricks", icon: "assets/bluepepsi.ico", submenu: trickEntries() },
-    { label: "&Size", icon: "assets/bluepepsi.ico", submenu: sizeEntries() },
+    { label: "&Pepsiman", icon: manifest.icons.dcPepsi, action: () => openIcon("pepsiman") },
+    { label: "&Tricks", icon: manifest.icons.bluePepsi, submenu: trickEntries() },
+    { label: "&Size", icon: manifest.icons.bluePepsi, submenu: sizeEntries() },
     "-",
-    { label: "Show/Hide &Menu Palette", icon: "assets/menu/T1U.bmp", checked: wm.isOpen("palette"), disabled: !runtime.running, action: togglePalette },
-    { label: sounds.muted ? "Turn Sound &On" : "M&ute Sound", icon: "assets/active.ico", action: toggleMute },
+    { label: "Show/Hide &Menu Palette", icon: manifest.icons.menuPalette, checked: wm.isOpen("palette"), disabled: !runtime.running, action: togglePalette },
+    { label: sounds.muted ? "Turn Sound &On" : "M&ute Sound", icon: manifest.icons.active, action: toggleMute },
     "-",
-    { label: "&ReadMe.txt", icon: "icons/text-file.svg", action: () => wm.open("readme") },
-    { label: "&Download for macOS", icon: "icons/floppy.svg", action: () => wm.open("download") },
-    { label: "&GitHub Source", icon: "icons/shortcut-folder.svg", action: () => openIcon("github") },
+    { label: "&ReadMe.txt", icon: manifest.icons.textFile, action: () => wm.open("readme") },
+    { label: "&Download for macOS", icon: manifest.icons.floppy, action: () => wm.open("download") },
+    { label: "&GitHub Source", icon: manifest.icons.shortcutFolder, action: () => openIcon("github") },
     "-",
-    { label: "&About Pepsiman…", icon: "assets/dc_pepsi.ico", action: () => wm.open("about") },
-    { label: "Sh&ut Down Pepsiman…", icon: "assets/menu/T12U.bmp", disabled: !runtime.running, action: quitPepsiman },
+    { label: "&About Pepsiman…", icon: manifest.icons.dcPepsi, action: () => wm.open("about") },
+    { label: "Sh&ut Down Pepsiman…", icon: manifest.icons.menuQuit, disabled: !runtime.running, action: quitPepsiman },
   ];
 }
 

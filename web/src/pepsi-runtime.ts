@@ -98,38 +98,64 @@ async function fetchBytes(ref: AssetRef, onBytes: (n: number) => void): Promise<
 }
 
 /**
- * Fetch the engine and the asset pack in parallel. Sounds are not part of this:
- * the runtime asks for them after the first frame.
- * `onProgress` gets a 0..1 fraction of uncompressed bytes received.
+ * Compile the engine while it downloads. compileStreaming gets the fetch
+ * Response itself (not a copy), so the request matches the <link rel=preload>
+ * in index.html and browsers that cache compiled code by URL can do so.
+ * Without compileStreaming, or when the response is not served as
+ * application/wasm (which compileStreaming rejects), it falls back to
+ * downloading the bytes and compiling them in one go.
+ */
+async function compileEngine(ref: AssetRef): Promise<WebAssembly.Module> {
+  const res = await fetch(ref.url);
+  if (!res.ok) throw new Error(`${decodeURIComponent(ref.url)}: HTTP ${res.status}`);
+  const isWasm = (res.headers.get("Content-Type") ?? "").split(";")[0]!.trim().toLowerCase() === "application/wasm";
+  if (typeof WebAssembly.compileStreaming === "function" && isWasm) {
+    try {
+      return await WebAssembly.compileStreaming(res);
+    } catch (err) {
+      if (err instanceof WebAssembly.CompileError) throw err; // the bytes are bad; compiling them again won't help
+      // Anything else (a browser quirk with streaming): fetch again, now from the HTTP cache, and compile whole.
+      console.warn("[pepsiman] compileStreaming failed, compiling from bytes instead", err);
+      const again = await fetch(ref.url);
+      if (!again.ok) throw new Error(`${decodeURIComponent(ref.url)}: HTTP ${again.status}`);
+      return WebAssembly.compile(await again.arrayBuffer());
+    }
+  }
+  return WebAssembly.compile(await res.arrayBuffer());
+}
+
+/**
+ * Compile the engine (streaming) and fetch the asset pack in parallel. Sounds
+ * are not part of this: they wait for the first user gesture (audio.ts).
+ * `onProgress` gets a 0..1 fraction of the uncompressed bytes in hand: the
+ * pack as it streams in, the engine all at once when it has compiled (it is
+ * about 6% of the total and usually done long before the pack).
  */
 export async function loadAssets(
   manifest: AssetManifest,
   onProgress: (fraction: number, label: string) => void,
 ): Promise<LoadedAssets> {
-  if (!manifest.wasm) {
+  const wasm = manifest.wasm;
+  if (!wasm) {
     throw new EngineMissingError("pepsi_wasm.wasm was not part of this build.");
   }
-  let received = 0;
-  const total = manifest.totalBytes || 1;
-  const tick = (label: string) => (n: number) => {
-    received += n;
-    onProgress(Math.min(received / total, 1), label);
+  const total = manifest.totalBytes || wasm.size + manifest.pack.size || 1;
+  let packBytes = 0;
+  let wasmDone = false;
+  const report = () => {
+    const got = Math.min(packBytes, manifest.pack.size) + (wasmDone ? wasm.size : 0);
+    onProgress(Math.min(got / total, 1), packBytes < manifest.pack.size ? "Pepsiman data" : "pepsi_wasm.wasm");
   };
 
-  const wasmBytesP = fetchBytes(manifest.wasm, tick("pepsi_wasm.wasm")).catch((err) => {
-    throw new EngineMissingError(String(err instanceof Error ? err.message : err));
-  });
-  const [wasmBytes, pack] = await Promise.all([
-    wasmBytesP,
-    fetchBytes(manifest.pack, tick("Pepsiman data")),
-  ]);
-
-  let module: WebAssembly.Module;
-  try {
-    module = await WebAssembly.compile(wasmBytes as BufferSource);
-  } catch (err) {
-    throw new EngineMissingError(`pepsi_wasm.wasm did not compile: ${err instanceof Error ? err.message : err}`);
-  }
+  const moduleP = compileEngine(wasm).then(
+    (module) => { wasmDone = true; report(); return module; },
+    (err) => {
+      const what = err instanceof WebAssembly.CompileError ? "pepsi_wasm.wasm did not compile: " : "";
+      throw new EngineMissingError(`${what}${err instanceof Error ? err.message : String(err)}`);
+    },
+  );
+  const packP = fetchBytes(manifest.pack, (n) => { packBytes += n; report(); });
+  const [module, pack] = await Promise.all([moduleP, packP]);
   return { module, ...unpackCore(pack, manifest.pack.entries) };
 }
 

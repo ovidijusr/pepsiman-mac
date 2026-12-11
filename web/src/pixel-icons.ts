@@ -35,8 +35,9 @@ class Grid {
     this.rect(x, y, 1, h, c);
     this.rect(x + w - 1, y, 1, h, c);
   }
+  /** One <path> per colour, one "M x yh w v1 h-w z" run per row segment: the same pixels as a rect per run, at a fraction of the bytes. */
   toSvg(): string {
-    let body = "";
+    const runs = new Map<Colour, string>();
     for (let y = 0; y < this.size; y++) {
       let x = 0;
       while (x < this.size) {
@@ -44,10 +45,12 @@ class Grid {
         if (!c) { x++; continue; }
         let run = 1;
         while (x + run < this.size && this.px[y]![x + run] === c) run++;
-        body += `<rect x="${x}" y="${y}" width="${run}" height="1" fill="${C[c]}"/>`;
+        runs.set(c, `${runs.get(c) ?? ""}M${x} ${y}h${run}v1h-${run}z`);
         x += run;
       }
     }
+    let body = "";
+    for (const [c, d] of runs) body += `<path fill="${C[c]}" d="${d}"/>`;
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${this.size}" height="${this.size}" viewBox="0 0 ${this.size} ${this.size}" shape-rendering="crispEdges">${body}</svg>`;
   }
 }
@@ -116,11 +119,20 @@ function warning(): Grid {
   return g;
 }
 
-export function renderPixelIcons(): Record<string, string> {
+export function renderPixelIcons() {
   return {
-    "text-file.svg": textFile().toSvg(),
-    "floppy.svg": floppy().toSvg(),
-    "shortcut-folder.svg": shortcutFolder().toSvg(),
-    "warning.svg": warning().toSvg(),
+    textFile: textFile().toSvg(),
+    floppy: floppy().toSvg(),
+    shortcutFolder: shortcutFolder().toSvg(),
+    warning: warning().toSvg(),
   };
+}
+
+/**
+ * SVG as a data: URI that is safe inside a double-quoted HTML attribute and in
+ * JSON: quotes swapped to ', and only the characters URLs forbid escaped, so
+ * the text stays readable to brotli (base64 would hide the repetition).
+ */
+export function svgDataUri(svg: string): string {
+  return `data:image/svg+xml,${svg.replace(/"/g, "'").replace(/[%#<>]/g, encodeURIComponent)}`;
 }

@@ -4,15 +4,22 @@
  *
  * Browsers keep an AudioContext suspended until the first user gesture, so
  * a sound requested before that (start.wav at launch) is held briefly and
- * played on unlock if it is still fresh. Clips download lazily, and not at all
- * before that first gesture: a visitor who only looks never fetches them.
+ * played on unlock if it is still fresh. The clips live in one file (the audio
+ * pack, see build.ts), which is not fetched before that first gesture: a
+ * visitor who only looks never downloads it. After it, the pack is fetched
+ * once and each clip is cut out and decoded the first time it is wanted.
  */
+import type { AssetManifest } from "./manifest.ts";
+
 const PENDING_TTL_MS = 2500;
 
 export class SoundBank {
   private ctx: AudioContext | null = null;
   private buffers = new Map<string, AudioBuffer>();
-  private urls: Map<string, string>;
+  private packUrl: string;
+  /** Clip name → [offset, length] in the pack. */
+  private clips: Map<string, [number, number]>;
+  private pack: Promise<Uint8Array> | null = null;
   private loading = new Map<string, Promise<void>>();
   private current: AudioBufferSourceNode | null = null;
   private pending: { name: string; at: number } | null = null;
@@ -21,8 +28,9 @@ export class SoundBank {
   private prefetchWanted = false;
   muted = false;
 
-  constructor(clips: { name: string; url: string }[]) {
-    this.urls = new Map(clips.map((c) => [c.name, c.url]));
+  constructor(audio: AssetManifest["audio"]) {
+    this.packUrl = audio.url;
+    this.clips = new Map(audio.entries.map(([name, offset, length]) => [name, [offset, length]]));
     const unlock = () => {
       if (!this.gestured) {
         this.gestured = true;
@@ -49,23 +57,40 @@ export class SoundBank {
   /** Download and decode every clip in the background, once the visitor has interacted. */
   prefetch(): void {
     if (!this.gestured) { this.prefetchWanted = true; return; }
-    for (const name of this.urls.keys()) void this.load(name);
+    for (const name of this.clips.keys()) void this.load(name);
+  }
+
+  /** The whole audio pack, downloaded once however many clips ask for it. */
+  private fetchPack(): Promise<Uint8Array> {
+    this.pack ??= (async () => {
+      const res = await fetch(this.packUrl);
+      if (!res.ok) throw new Error(`${decodeURIComponent(this.packUrl)}: HTTP ${res.status}`);
+      return new Uint8Array(await res.arrayBuffer());
+    })().catch((err) => {
+      this.pack = null; // a later play() tries again
+      throw err;
+    });
+    return this.pack;
   }
 
   private load(name: string): Promise<void> {
-    const url = this.urls.get(name);
+    const clip = this.clips.get(name);
     const ctx = this.context();
-    if (!url || !ctx) return Promise.resolve();
+    if (!clip || !ctx) return Promise.resolve();
     let job = this.loading.get(name);
     if (!job) {
       job = (async () => {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        this.buffers.set(name, await ctx.decodeAudioData(await res.arrayBuffer()));
+        const pack = await this.fetchPack();
+        const [offset, length] = clip;
+        if (offset + length > pack.byteLength) throw new Error("audio pack is truncated");
+        // decodeAudioData detaches the ArrayBuffer it is given, so it gets its own copy of the clip,
+        // never a view of the shared pack.
+        const bytes = pack.slice(offset, offset + length).buffer;
+        this.buffers.set(name, await ctx.decodeAudioData(bytes));
         this.flush();
       })().catch((err) => {
         this.loading.delete(name); // try again next time it is wanted
-        console.warn(`[pepsiman] could not load ${name}.mp3`, err);
+        console.warn(`[pepsiman] could not load sound ${name}`, err);
       });
       this.loading.set(name, job);
     }

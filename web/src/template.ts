@@ -15,7 +15,8 @@ const jsonForScript = (v: unknown) => JSON.stringify(v, null, 2).replace(/<\//g,
 export interface TemplateInput {
   config: SiteConfig;
   scriptUrl: string;
-  styleUrl: string;
+  /** Minified CSS, inlined so the first paint waits on no stylesheet request. */
+  css: string;
   manifest: AssetManifest;
   hasOgImage: boolean;
 }
@@ -82,7 +83,8 @@ const titleButtons = (opts: { min?: boolean; max?: boolean } = {}) => `
         <button type="button" class="tb-btn tb-close" data-action="close" aria-label="Close"></button>
       </div>`;
 
-export function renderIndexHtml({ config, scriptUrl, styleUrl, manifest, hasOgImage }: TemplateInput): string {
+export function renderIndexHtml({ config, scriptUrl, css, manifest, hasOgImage }: TemplateInput): string {
+  const icon = manifest.icons; // data: URIs, so no <img> below makes a request
   const site = config.siteUrl;
   const canonical = `${site}/`;
   const ogImage = hasOgImage ? `${site}/${config.ogImagePath}` : null;
@@ -118,26 +120,26 @@ export function renderIndexHtml({ config, scriptUrl, styleUrl, manifest, hasOgIm
 ${jsonForScript(jsonLd(config))}
   </script>
 
-${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" type="application/wasm" crossorigin>\n  <link rel="preload" href="${manifest.pack.url}" as="fetch" crossorigin>\n` : ""}  <link rel="stylesheet" href="${styleUrl}">
+${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" type="application/wasm" crossorigin>\n  <link rel="preload" href="${manifest.pack.url}" as="fetch" crossorigin>\n` : ""}  <style>${css}</style>
   <script type="module" src="${scriptUrl}"></script>
 </head>
 <body>
   <div id="desktop" class="desktop">
     <nav class="desktop-icons" aria-label="Desktop icons">
       <button type="button" class="desktop-icon" data-open="pepsiman">
-        <img src="assets/dc_pepsi.ico" width="32" height="32" alt="">
+        <img src="${icon.dcPepsi}" width="32" height="32" alt="">
         <span>Pepsiman</span>
       </button>
       <button type="button" class="desktop-icon" data-open="readme">
-        <img src="icons/text-file.svg" width="32" height="32" alt="">
+        <img src="${icon.textFile}" width="32" height="32" alt="">
         <span>ReadMe.txt</span>
       </button>
       <a class="desktop-icon" data-open="download" href="${esc(config.macDownloadUrl)}">
-        <img src="icons/floppy.svg" width="32" height="32" alt="">
+        <img src="${icon.floppy}" width="32" height="32" alt="">
         <span>Download for macOS</span>
       </a>
       <a class="desktop-icon" data-open="github" href="${esc(config.repoUrl)}" target="_blank" rel="noopener">
-        <img src="icons/shortcut-folder.svg" width="32" height="32" alt="">
+        <img src="${icon.shortcutFolder}" width="32" height="32" alt="">
         <span>GitHub Source</span>
       </a>
     </nav>
@@ -145,9 +147,9 @@ ${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" 
     <div id="pepsi-layer" class="pepsi-layer" aria-hidden="true"></div>
 
     <section class="window notepad-window" id="win-readme" aria-labelledby="win-readme-title"
-      data-window="readme" data-task-icon="icons/text-file.svg" data-maximizable>
+      data-window="readme" data-task-icon="${icon.textFile}" data-maximizable>
       <header class="titlebar">
-        <img class="titlebar-icon" src="icons/text-file.svg" width="16" height="16" alt="">
+        <img class="titlebar-icon" src="${icon.textFile}" width="16" height="16" alt="">
         <span class="titlebar-text" id="win-readme-title">ReadMe.txt - Notepad</span>${titleButtons({ min: true, max: true })}
       </header>
       <div class="menubar" role="menubar">
@@ -200,13 +202,13 @@ ${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" 
     </section>
 
     <section class="window dialog" id="win-download" role="dialog" aria-labelledby="win-download-title"
-      data-window="download" data-task-icon="icons/floppy.svg" hidden>
+      data-window="download" data-task-icon="${icon.floppy}" hidden>
       <header class="titlebar">
         <span class="titlebar-text" id="win-download-title">Download for macOS</span>${titleButtons()}
       </header>
       <div class="window-body dialog-body">
         <div class="dialog-row">
-          <img src="icons/floppy.svg" width="32" height="32" alt="">
+          <img src="${icon.floppy}" width="32" height="32" alt="">
           <div>
             <p><strong>Pepsiman New Blue Model for macOS</strong></p>
             <p>A native menu-bar app, written from the same reverse-engineered specification as this page.</p>
@@ -227,13 +229,13 @@ ${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" 
     </section>
 
     <section class="window dialog" id="win-about" role="dialog" aria-labelledby="win-about-title"
-      data-window="about" data-task-icon="assets/dc_pepsi.ico" hidden>
+      data-window="about" data-task-icon="${icon.dcPepsi}" hidden>
       <header class="titlebar">
         <span class="titlebar-text" id="win-about-title">About Pepsiman New Blue Model</span>${titleButtons()}
       </header>
       <div class="window-body dialog-body">
         <div class="dialog-row">
-          <img src="assets/bluepepsi.ico" width="32" height="32" alt="">
+          <img src="${icon.bluePepsi}" width="32" height="32" alt="">
           <div>
             <p><strong>Desktop Character: Pepsiman New Blue Model</strong></p>
             <p>Original Windows program &copy; 1998 Orsen.<br>Browser and macOS ports rebuilt from the original data files.</p>
@@ -253,7 +255,7 @@ ${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" 
       </header>
       <div class="window-body dialog-body">
         <div class="dialog-row">
-          <img id="status-icon" src="assets/dc_pepsi.ico" width="32" height="32" alt="">
+          <img id="status-icon" src="${icon.dcPepsi}" width="32" height="32" alt="">
           <div>
             <p id="status-text">Loading Pepsiman…</p>
             <div class="progress sunken" id="status-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -277,12 +279,12 @@ ${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" 
 
   <footer class="taskbar" id="taskbar">
     <button type="button" class="start-button" id="start-button" aria-haspopup="menu" aria-expanded="false">
-      <img src="assets/dc_pepsi.ico" width="16" height="16" alt=""><span>Start</span>
+      <img src="${icon.dcPepsi}" width="16" height="16" alt=""><span>Start</span>
     </button>
     <div class="task-buttons" id="task-buttons"></div>
     <div class="tray sunken" id="tray">
       <button type="button" class="tray-icon" id="tray-icon" hidden aria-label="Pepsiman New Blue Model">
-        <img src="assets/inactive.ico" width="16" height="16" alt="">
+        <img src="${icon.inactive}" width="16" height="16" alt="">
       </button>
       <span class="clock" id="clock"></span>
     </div>
