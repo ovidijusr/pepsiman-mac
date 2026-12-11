@@ -24,6 +24,10 @@
 		reverse_proxy {$ACME_UPSTREAM:mail-caddy:80}
 	}
 
+	# Cloudflare does not force HTTPS for this zone; do it here (the edge sends Cf-Visitor).
+	@plainhttp header Cf-Visitor *"scheme":"http"*
+	redir @plainhttp https://{host}{uri} 308
+
 	handle {
 		@immutable path_regexp (-[a-z0-9]{8}\.(js|css)|\.[0-9a-f]{10}\.(bin|wasm|png|mp3))$
 		@page path / /index.html /404.html /robots.txt /sitemap.xml
