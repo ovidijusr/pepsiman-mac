@@ -4,6 +4,7 @@
 //   bun tests/differential.ts --swift    also compare against the Swift reference (macOS)
 //
 // Build first: cargo build --release --target wasm32-unknown-unknown
+// PEPSI_WASM=<path> checks another build of the module instead (e.g. web/dist's wasm-opt output).
 
 import { $ } from "bun";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -18,7 +19,7 @@ const resources = join(assets, "blue pepsi");
 
 const bytes = async (path: string) => new Uint8Array(await Bun.file(path).arrayBuffer());
 const module = await WebAssembly.compile(
-  await bytes(join(crate, "target/wasm32-unknown-unknown/release/pepsi_wasm.wasm")),
+  await bytes(process.env.PEPSI_WASM ?? join(crate, "target/wasm32-unknown-unknown/release/pepsi_wasm.wasm")),
 );
 
 async function engine(seed: number) {

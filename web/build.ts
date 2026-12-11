@@ -5,13 +5,19 @@
  *
  * Bundles src/main.ts + src/styles.css, packs the engine data into one file,
  * transcodes the sounds to MP3 (needs ffmpeg), stitches the palette sprite
- * sheet, copies pepsi_wasm.wasm if it has been built,
- * writes index.html (SEO + JSON-LD), robots.txt, sitemap.xml and 404.html,
- * then pre-compresses text and bitmap files as .gz siblings for server.ts.
+ * sheet, copies pepsi_wasm.wasm if it has been built (shrunk with wasm-opt
+ * when that is on PATH), writes index.html (SEO + JSON-LD), robots.txt,
+ * sitemap.xml and 404.html, then pre-compresses text and binary files as .br
+ * and .gz siblings for server.ts and deploy/Caddyfile.
+ *
+ * Everything the page fetches by URL from the manifest (engine, data pack,
+ * sounds, palette sheet, JS, CSS) carries a content hash in its name and
+ * matches IMMUTABLE_ASSET, so it can be cached for a year anywhere.
  */
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
-import { config } from "./config.ts";
+import { brotliCompressSync, constants as zlib } from "node:zlib";
+import { config, IMMUTABLE_ASSET } from "./config.ts";
 import { spriteSheet } from "./sprite.ts";
 import type { AssetManifest, AssetRef, NamedAssetRef } from "./src/manifest.ts";
 import { unpackCore, type PackEntry } from "./src/pack.ts";
@@ -23,7 +29,9 @@ const ROOT = resolve(WEB, "..");
 const ASSETS = join(ROOT, "assets");
 const DIST = join(WEB, "dist");
 const WASM_SRC = process.env.PEPSI_WASM ? resolve(process.env.PEPSI_WASM) : join(ROOT, "wasm/target/wasm32-unknown-unknown/release/pepsi_wasm.wasm");
-const GZIP_EXT = new Set([".html", ".js", ".css", ".svg", ".json", ".xml", ".txt", ".wasm", ".bmp", ".ico", ".map", ".pack"]);
+const COMPRESS_EXT = new Set([".html", ".js", ".css", ".svg", ".json", ".xml", ".txt", ".wasm", ".bmp", ".ico", ".map", ".bin"]);
+/** wasm-opt needs the features rustc enables by default for wasm32 (the stripped module no longer lists them). */
+const WASM_FEATURES = ["bulk-memory", "mutable-globals", "multivalue", "nontrapping-float-to-int", "reference-types", "sign-ext"];
 
 const t0 = performance.now();
 const notes: string[] = [];
@@ -123,7 +131,8 @@ const entries = packed.map(([name, bytes]): PackEntry => {
   return entry;
 });
 const packBytes = Buffer.concat(packed.map(([, bytes]) => bytes));
-const pack = await writeHashed("", "pepsi-core", "pack", packBytes);
+// ".bin" because Cloudflare caches that extension at the edge by default (it does not cache ".pack").
+const pack = await writeHashed("", "pepsi-core", "bin", packBytes);
 
 // Unpack with the browser's own code and require every file back byte for byte.
 const back = unpackCore(packBytes, entries);
@@ -144,11 +153,13 @@ const audio: NamedAssetRef[] = [];
 await mkdir(join(DIST, "assets/audio"), { recursive: true });
 for (const name of AUDIO) {
   const src = pepsiFiles.find((f) => f.toLowerCase() === `${name}.wav`) ?? fail(`missing WAV: ${name}`);
-  const rel = `assets/audio/${name}.mp3`;
+  const tmp = join(DIST, "assets/audio", `${name}.tmp.mp3`);
   const ff = Bun.spawnSync(["ffmpeg", "-v", "error", "-y", "-i", join(PEPSI, src),
-    "-codec:a", "libmp3lame", "-b:a", "96k", "-ac", "1", join(DIST, rel)]);
+    "-codec:a", "libmp3lame", "-b:a", "96k", "-ac", "1", "-map_metadata", "-1", "-fflags", "+bitexact", tmp]);
   if (!ff.success) fail(`ffmpeg failed on ${src}: ${ff.stderr.toString().trim()}`);
-  audio.push({ name, url: urlOf(rel), size: Bun.file(join(DIST, rel)).size });
+  const ref = await writeHashed("assets/audio", name, "mp3", await load(tmp));
+  await rm(tmp);
+  audio.push({ name, ...ref });
 }
 
 for (const ico of ["active.ico", "inactive.ico", "bluepepsi.ico", "dc_pepsi.ico"]) {
@@ -165,8 +176,22 @@ for (const f of ["T1U.bmp", "T12U.bmp"]) await copy(join(ASSETS, "menu", f), `as
 
 // ---- 4. engine ---------------------------------------------------------------------------------
 let wasm: AssetRef | null = null;
+let wasmNote = "";
 if (await Bun.file(WASM_SRC).exists()) {
-  wasm = await copy(WASM_SRC, "pepsi_wasm.wasm");
+  let bytes = await load(WASM_SRC);
+  if (Bun.which("wasm-opt")) {
+    // -Oz output was checked with wasm/tests/differential.ts: the same traces, 300/300 oracle frames exact.
+    const out = join(DIST, ".pepsi_wasm.opt.wasm");
+    const opt = Bun.spawnSync(["wasm-opt", "-Oz", ...WASM_FEATURES.map((f) => `--enable-${f}`), WASM_SRC, "-o", out]);
+    if (!opt.success) fail(`wasm-opt failed: ${opt.stderr.toString().trim()}`);
+    const smaller = await load(out);
+    await rm(out);
+    wasmNote = ` (wasm-opt -Oz: ${bytes.length} -> ${smaller.length} bytes)`;
+    bytes = smaller;
+  } else {
+    notes.push("wasm-opt not on PATH: shipping the cargo output as is (brew install binaryen to shrink it a little)");
+  }
+  wasm = await writeHashed("", "pepsi_wasm", "wasm", bytes);
 } else {
   notes.push(`pepsi_wasm.wasm not found at ${relative(ROOT, WASM_SRC)}: the page builds, and shows a "not available yet" dialog instead of Pepsiman`);
 }
@@ -230,14 +255,21 @@ async function* walk(dir: string): AsyncGenerator<string> {
     else yield p;
   }
 }
-let gzSaved = 0;
+let gzSaved = 0, brSaved = 0;
 for await (const p of walk(DIST)) {
-  if (!GZIP_EXT.has(extname(p).toLowerCase())) continue;
+  if (!COMPRESS_EXT.has(extname(p).toLowerCase())) continue;
   const raw = new Uint8Array(await Bun.file(p).arrayBuffer());
   const gz = Bun.gzipSync(raw, { level: 9 });
   if (gz.byteLength < raw.byteLength * 0.9) {
     await Bun.write(`${p}.gz`, gz);
     gzSaved += raw.byteLength - gz.byteLength;
+  }
+  const br = brotliCompressSync(raw, {
+    params: { [zlib.BROTLI_PARAM_QUALITY]: 11, [zlib.BROTLI_PARAM_LGWIN]: 24, [zlib.BROTLI_PARAM_SIZE_HINT]: raw.byteLength },
+  });
+  if (br.byteLength < raw.byteLength * 0.9) {
+    await Bun.write(`${p}.br`, br);
+    brSaved += raw.byteLength - br.byteLength;
   }
 }
 
@@ -269,6 +301,9 @@ checks.push(["repo + download links in <main>", (() => {
   const main = /<main[\s\S]*<\/main>/.exec(html)?.[0] ?? "";
   return main.includes(`href="${config.repoUrl}"`) && main.includes(`href="${config.macDownloadUrl}"`);
 })()]);
+const immutable = [scriptUrl, styleUrl, pack.url, sheet.url, ...(wasm ? [wasm.url] : []), ...audio.map((a) => a.url)];
+const notImmutable = immutable.filter((u) => !IMMUTABLE_ASSET.test(u));
+checks.push([`every manifest asset has a hashed name (${immutable.length} files)${notImmutable.length ? `: not ${notImmutable.join(", ")}` : ""}`, notImmutable.length === 0]);
 const sitemap = await Bun.file(join(DIST, "sitemap.xml")).text();
 checks.push(["sitemap.xml has one <loc> = canonical", /<urlset xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/.test(sitemap) && sitemap.includes(`<loc>${config.siteUrl}/</loc>`)]);
 const robots = await Bun.file(join(DIST, "robots.txt")).text();
@@ -276,30 +311,32 @@ checks.push(["robots.txt allows all + sitemap", robots.includes("Allow: /") && r
 
 let distBytes = 0, distFiles = 0;
 for await (const p of walk(DIST)) {
-  if (p.endsWith(".gz")) continue;
+  if (p.endsWith(".gz") || p.endsWith(".br")) continue;
   distBytes += (await stat(p)).size;
   distFiles++;
 }
 
 const mb = (n: number) => `${(n / 1024 / 1024).toFixed(2)} MB`;
 console.log(`built web/dist in ${Math.round(performance.now() - t0)} ms`);
-console.log(`  ${distFiles} files, ${mb(distBytes)} (engine payload ${mb(manifest.totalBytes)}, gzip siblings save ${mb(gzSaved)})`);
+console.log(`  ${distFiles} files, ${mb(distBytes)} (engine payload ${mb(manifest.totalBytes)}; siblings save ${mb(brSaved)} as .br, ${mb(gzSaved)} as .gz)`);
 console.log(`  ${scriptUrl}, ${styleUrl}, ${decodeURIComponent(pack.url)} (${pairs.length} files, verified byte for byte; bmp2 patch ${delta.length} bytes)`);
 console.log(`  ${audio.length} MP3 (${(audio.reduce((n, a) => n + a.size, 0) / 1024).toFixed(0)} KB, lazy), ${decodeURIComponent(sheet.url)} (${sheet.size} bytes)`);
 
 // ---- 10. critical path: what the page requests before Pepsiman can draw ------------------------------
-async function sizes(paths: string[]): Promise<{ n: number; raw: number; wire: number }> {
-  let raw = 0, wire = 0;
+async function sizes(paths: string[]): Promise<{ n: number; raw: number; wire: number; br: number }> {
+  let raw = 0, wire = 0, br = 0;
   for (const p of paths) {
     const size = Bun.file(p).size;
     const gz = Bun.file(`${p}.gz`);
+    const b = Bun.file(`${p}.br`);
     raw += size;
     wire += (await gz.exists()) ? gz.size : size;
+    br += (await b.exists()) ? b.size : size;
   }
-  return { n: paths.length, raw, wire };
+  return { n: paths.length, raw, wire, br };
 }
 const kb = (n: number) => `${(n / 1024).toFixed(0)} KB`;
-const shell = ["index.html", scriptUrl, styleUrl, ...(wasm ? ["pepsi_wasm.wasm"] : []),
+const shell = ["index.html", scriptUrl, styleUrl, ...(wasm ? [decodeURIComponent(wasm.url)] : []),
   "assets/dc_pepsi.ico", "assets/active.ico", "assets/inactive.ico",
   "icons/text-file.svg", "icons/floppy.svg", "icons/shortcut-folder.svg"].map((f) => join(DIST, f));
 // "before" = the unpacked layout this build replaces, sized from the original files.
@@ -320,8 +357,8 @@ const now = await sizes([...shell, join(DIST, decodeURIComponent(pack.url)), joi
 const base = await sizes(shell);
 console.log("  critical path (file bytes, no HTTP headers):");
 console.log(`    before: ${base.n + oldData.length} requests, ${kb(base.raw + oldRaw)} raw, ${kb(base.wire + oldWire)} gzipped`);
-console.log(`    after:  ${now.n} requests, ${kb(now.raw)} raw, ${kb(now.wire)} gzipped`);
-console.log(`  engine: ${wasm ? `pepsi_wasm.wasm (${(wasm.size / 1024).toFixed(0)} KB)` : "MISSING"}`);
+console.log(`    after:  ${now.n} requests, ${kb(now.raw)} raw, ${kb(now.wire)} gzipped, ${kb(now.br)} brotli`);
+console.log(`  engine: ${wasm ? `${decodeURIComponent(wasm.url)} (${(wasm.size / 1024).toFixed(0)} KB)${wasmNote}` : "MISSING"}`);
 for (const [label, ok] of checks) console.log(`  ${ok ? "ok  " : "FAIL"} ${label}`);
 for (const n of notes) console.log(`  note: ${n}`);
 if (checks.some(([, ok]) => !ok)) process.exit(1);

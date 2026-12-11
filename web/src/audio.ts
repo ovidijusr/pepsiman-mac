@@ -4,8 +4,8 @@
  *
  * Browsers keep an AudioContext suspended until the first user gesture, so
  * a sound requested before that (start.wav at launch) is held briefly and
- * played on unlock if it is still fresh. Clips download lazily, so the same
- * holds for a sound requested before its file has arrived.
+ * played on unlock if it is still fresh. Clips download lazily, and not at all
+ * before that first gesture: a visitor who only looks never fetches them.
  */
 const PENDING_TTL_MS = 2500;
 
@@ -16,11 +16,19 @@ export class SoundBank {
   private loading = new Map<string, Promise<void>>();
   private current: AudioBufferSourceNode | null = null;
   private pending: { name: string; at: number } | null = null;
+  /** True after the first pointer/key/touch; until then nothing is downloaded. */
+  private gestured = false;
+  private prefetchWanted = false;
   muted = false;
 
   constructor(clips: { name: string; url: string }[]) {
     this.urls = new Map(clips.map((c) => [c.name, c.url]));
     const unlock = () => {
+      if (!this.gestured) {
+        this.gestured = true;
+        if (this.prefetchWanted) this.prefetch();
+        else if (this.pending) void this.load(this.pending.name);
+      }
       const ctx = this.context();
       if (!ctx || ctx.state === "running") return;
       ctx.resume().then(() => this.flush(), () => {});
@@ -38,8 +46,9 @@ export class SoundBank {
     return this.ctx;
   }
 
-  /** Download and decode every clip in the background. */
+  /** Download and decode every clip in the background, once the visitor has interacted. */
   prefetch(): void {
+    if (!this.gestured) { this.prefetchWanted = true; return; }
     for (const name of this.urls.keys()) void this.load(name);
   }
 
@@ -68,7 +77,7 @@ export class SoundBank {
     this.stop();
     this.pending = { name, at: performance.now() };
     if (this.buffers.has(name)) this.flush();
-    else void this.load(name);
+    else if (this.gestured) void this.load(name);
   }
 
   /** Start the pending sound once it is both downloaded and allowed to play. */

@@ -4,10 +4,12 @@
  *   bun run web/server.ts            → http://127.0.0.1:4195
  *   PORT=8080 HOST=0.0.0.0 bun run web/server.ts
  *
- * Serves pre-compressed .gz siblings when the client accepts gzip, sends
+ * Serves pre-compressed .br / .gz siblings when the client accepts them, sends
  * application/wasm for the engine, and caches hashed files for a year.
+ * Production serves the same files with the same headers from web/deploy/Caddyfile.
  */
 import { extname, join, normalize, resolve, sep } from "node:path";
+import { IMMUTABLE_ASSET } from "./config.ts";
 
 const DIST = resolve(import.meta.dir, "dist");
 const PORT = Number(process.env.PORT ?? 4195);
@@ -27,16 +29,14 @@ const TYPES: Record<string, string> = {
   ".bmp": "image/bmp",
   ".png": "image/png",
   ".mp3": "audio/mpeg",
-  ".pack": "application/octet-stream",
+  ".bin": "application/octet-stream",
 };
 
-// Bundles are name-<hash>.js/css; the pack and sprite sheet are name.<hash>.pack/png.
-const HASHED = /(-[a-z0-9]{8,}\.(js|css)(\.map)?|\.[0-9a-f]{10}\.(pack|png))$/;
-
 function cacheControl(path: string): string {
-  if (HASHED.test(path)) return "public, max-age=31536000, immutable";
-  if (path.endsWith(".html") || path.endsWith(".wasm") || path.endsWith(".xml") || path.endsWith(".txt")) return "no-cache";
-  return "public, max-age=604800"; // the 1998 assets never change
+  if (IMMUTABLE_ASSET.test(path)) return "public, max-age=31536000, immutable";
+  // The page names every hashed file, so a short TTL is all a deploy has to wait out.
+  if (path.endsWith(".html") || path.endsWith(".xml") || path.endsWith(".txt")) return "public, max-age=60, stale-while-revalidate=600";
+  return "public, max-age=86400"; // unhashed icons and og.png
 }
 
 if (!(await Bun.file(join(DIST, "index.html")).exists())) {
@@ -75,11 +75,14 @@ const server = Bun.serve({
       "X-Content-Type-Options": "nosniff",
     });
     let body: Blob = file;
-    if (/\bgzip\b/.test(req.headers.get("accept-encoding") ?? "")) {
-      const gz = Bun.file(`${path}.gz`);
-      if (await gz.exists()) {
-        body = gz;
-        headers.set("Content-Encoding", "gzip");
+    const accept = req.headers.get("accept-encoding") ?? "";
+    for (const [token, ext] of [["br", ".br"], ["gzip", ".gz"]] as const) {
+      if (!new RegExp(`\\b${token}\\b`).test(accept)) continue;
+      const sibling = Bun.file(`${path}${ext}`);
+      if (await sibling.exists()) {
+        body = sibling;
+        headers.set("Content-Encoding", token);
+        break;
       }
     }
     headers.set("Content-Length", String(body.size));

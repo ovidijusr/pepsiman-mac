@@ -22,3 +22,10 @@ export const config = {
 } as const;
 
 export type SiteConfig = typeof config;
+
+/**
+ * Files whose names carry a content hash and may be cached forever:
+ * Bun's name-<8 chars>.js/.css and build.ts's name.<10 hex>.bin/.wasm/.png/.mp3.
+ * server.ts uses this; web/deploy/Caddyfile repeats it, so keep the two in step.
+ */
+export const IMMUTABLE_ASSET = /(-[a-z0-9]{8}\.(js|css)|\.[0-9a-f]{10}\.(bin|wasm|png|mp3))$/;
