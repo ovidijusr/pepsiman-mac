@@ -53,22 +53,32 @@ const desktop = $("#desktop");
 const layer = $("#pepsi-layer");
 const trayIcon = $<HTMLButtonElement>("#tray-icon");
 const trayImg = trayIcon.querySelector("img")!;
+const traySound = $<HTMLButtonElement>("#tray-sound");
+const paletteStatus = $("#palette-status");
 const startButton = $<HTMLButtonElement>("#start-button");
 const manifest = readInlineManifest();
 
 const sounds = new SoundBank(manifest.audio);
 sounds.setMuted(prefs.get("muted", "false") === "true");
+function syncSoundButton(): void {
+  traySound.classList.toggle("muted", sounds.muted);
+  traySound.setAttribute("aria-pressed", String(sounds.muted));
+  traySound.title = sounds.muted ? "Turn sound on" : "Mute sound";
+}
+syncSoundButton();
+traySound.addEventListener("click", toggleMute);
 
-// Default 2.5× as in the original; phones start at the smallest size so he fits beside the text.
-let sizeStep = Number(prefs.get("sizeStep", window.innerWidth < 700 ? "1" : "5")) || 5;
+// Default 2.5× on desktop as in the original; phones start at 2.0× so he is large and easy to tap.
+let sizeStep = Number(prefs.get("sizeStep", window.innerWidth < 700 ? "3" : "5")) || 5;
 let assets: LoadedAssets | null = null;
 let loadFailure: string | null = null;
 let loading: Promise<void> | null = null;
+let introPlayed = false;
 
 // ---- window placement ------------------------------------------------------------------------
 
 const PALETTE_W = 6 * 32 + 6;
-const PALETTE_H = 2 * 32 + 6 + 18;
+const PALETTE_H = 2 * 32 + 6 + 18 + 18;
 const isNarrow = (w: number) => w < 700;
 
 const wm = new WindowManager(desktop, $("#task-buttons"), {
@@ -99,7 +109,8 @@ const wm = new WindowManager(desktop, $("#task-buttons"), {
 
 // ---- Pepsiman --------------------------------------------------------------------------------
 
-const palette = new Palette($("#palette-grid"), manifest.paletteSheet, (a: PaletteAction) => {
+const palette = new Palette($("#palette-grid"), manifest.paletteSheet, (a: PaletteAction, tip: string) => {
+  paletteStatus.textContent = tip;
   if (a.kind === "trick") runtime.trick(a.key);
   else if (a.kind === "size") runtime.requestSize(a.step);
   else quitPepsiman();
@@ -159,6 +170,10 @@ async function launchPepsiman(): Promise<void> {
       trayIcon.hidden = false;
       if (prefs.get("menuDialog", "true") === "true") wm.open("palette", { focus: false });
       wakePepsiman(); // the 1998 app starts Active: its frame takes focus at launch
+      if (!introPlayed) {
+        introPlayed = true;
+        runtime.trick("s"); // Shuwaa! pose on arrival so he immediately does something
+      }
     } catch (err) {
       console.error("[pepsiman]", err);
       loadFailure = err instanceof EngineMissingError
@@ -176,10 +191,11 @@ async function launchPepsiman(): Promise<void> {
 /** Where he runs before the pointer has been seen: open desktop, clear of the ReadMe. */
 function homePoint(): { x: number; y: number } {
   const w = desktop.clientWidth, h = desktop.clientHeight;
-  if (isNarrow(w)) return { x: Math.min(w - 24, PALETTE_W + 40), y: h - 10 };
+  if (isNarrow(w)) return { x: Math.round(w * 0.55), y: Math.round(h * 0.62) };
   const readme = wm.get("readme")!.el;
-  const right = readme.hidden ? w : readme.offsetLeft;
-  return { x: Math.round((110 + right) / 2), y: Math.round(h * 0.7) };
+  const open = !readme.hidden && !readme.classList.contains("minimized");
+  const right = open ? readme.offsetLeft : w;
+  return { x: Math.round((110 + right) / 2), y: Math.round(h * 0.65) };
 }
 
 /** Make him Active, the way clicking him or the tray icon does. */
@@ -204,6 +220,7 @@ function togglePalette(): void {
 function toggleMute(): void {
   sounds.setMuted(!sounds.muted);
   prefs.set("muted", String(sounds.muted));
+  syncSoundButton();
 }
 
 // ---- pointer routing: Pepsiman hit test, Active/Inactive ---------------------------------------
@@ -266,19 +283,14 @@ function openIcon(name: string): void {
   }
 }
 
-let lastPointerType = "mouse";
 for (const icon of document.querySelectorAll<HTMLElement>(".desktop-icon")) {
   const name = icon.dataset.open!;
-  icon.addEventListener("pointerdown", (e) => { lastPointerType = e.pointerType; });
   icon.addEventListener("click", (e) => {
     e.preventDefault();
     for (const other of document.querySelectorAll(".desktop-icon.selected")) other.classList.remove("selected");
     icon.classList.add("selected");
-    // Mouse: click selects, double-click opens. Touch, pen and keyboard (detail 0): one tap opens.
-    if (lastPointerType !== "mouse" || e.detail === 0) openIcon(name);
-    lastPointerType = "mouse";
+    openIcon(name);
   });
-  icon.addEventListener("dblclick", (e) => { e.preventDefault(); openIcon(name); });
 }
 
 // ---- menus ------------------------------------------------------------------------------------------
@@ -348,10 +360,11 @@ function openTrayMenu(): void {
   const r = trayIcon.getBoundingClientRect();
   showMenu(trayMenu(), { x: r.right, y: r.top - 1, above: true, alignRight: true, className: "tray-menu" });
 }
+let trayPointerType = "mouse";
 trayIcon.dataset.menuOwner = "tray-menu";
-trayIcon.addEventListener("pointerdown", (e) => { lastPointerType = e.pointerType; });
+trayIcon.addEventListener("pointerdown", (e) => { trayPointerType = e.pointerType; });
 trayIcon.addEventListener("click", () => {
-  if (lastPointerType === "touch") openTrayMenu();
+  if (trayPointerType === "touch") openTrayMenu();
   else wakePepsiman();
 });
 trayIcon.addEventListener("contextmenu", (e) => { e.preventDefault(); openTrayMenu(); });
@@ -408,6 +421,8 @@ tickClock();
 // ---- boot ---------------------------------------------------------------------------------------
 
 wm.placeInitial();
+const readmeWin = wm.get("readme");
+if (readmeWin) wm.minimize(readmeWin);
 void launchPepsiman();
 
 declare global { interface Window { pepsiman?: unknown } }

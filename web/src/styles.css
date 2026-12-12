@@ -298,6 +298,17 @@ img { image-rendering: pixelated; }
   touch-action: none;
 }
 .palette-button img { display: block; width: 32px; height: 32px; pointer-events: none; }
+.palette-status {
+  margin-top: 2px;
+  padding: 2px 4px;
+  font-size: 10px;
+  line-height: 1.25;
+  color: #000;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 192px;
+}
 
 /* ---- taskbar --------------------------------------------------------------------------------------- */
 
@@ -360,6 +371,21 @@ img { image-rendering: pixelated; }
 }
 .tray-icon[hidden] { display: none; }
 .tray-icon img { width: 16px; height: 16px; }
+.tray-sound {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #000;
+  cursor: pointer;
+}
+.tray-sound .sound-mute { display: none; }
+.tray-sound.muted .sound-waves { display: none; }
+.tray-sound.muted .sound-mute { display: inline; }
 .clock { white-space: nowrap; }
 
 /* ---- menus ----------------------------------------------------------------------------------------- */

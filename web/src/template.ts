@@ -275,6 +275,7 @@ ${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" 
         <span class="titlebar-text" id="win-palette-title">Pepsiman New Blue Model</span>${titleButtons()}
       </header>
       <div class="palette-grid" id="palette-grid"></div>
+      <div class="palette-status sunken" id="palette-status">Click a trick or drag Pepsiman</div>
     </section>
   </div>
 
@@ -286,6 +287,9 @@ ${manifest.wasm ? `  <link rel="preload" href="${manifest.wasm.url}" as="fetch" 
     <div class="tray sunken" id="tray">
       <button type="button" class="tray-icon" id="tray-icon" hidden aria-label="Pepsiman New Blue Model">
         <img src="${icon.inactive}" width="16" height="16" alt="">
+      </button>
+      <button type="button" class="tray-sound" id="tray-sound" aria-label="Toggle sound" title="Mute sound">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2z" fill="currentColor"/><path class="sound-waves" d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path class="sound-mute" d="M10.5 5.5l4 5m0-5l-4 5" fill="none" stroke="#c00" stroke-width="1.5"/></svg>
       </button>
       <span class="clock" id="clock"></span>
     </div>

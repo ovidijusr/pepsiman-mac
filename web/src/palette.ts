@@ -57,7 +57,7 @@ function showFace(f: Face): void {
 export class Palette {
   private faces = new Map<number, Face>();
 
-  constructor(grid: HTMLElement, sheetUrl: string, onAction: (a: PaletteAction) => void) {
+  constructor(grid: HTMLElement, sheetUrl: string, onAction: (a: PaletteAction, tip: string) => void) {
     for (const spec of PALETTE_BUTTONS) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -96,12 +96,12 @@ export class Palette {
         const r = btn.getBoundingClientRect();
         const inside = e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
         showPressed(false);
-        if (fire && inside) onAction(spec.action);
+        if (fire && inside) onAction(spec.action, spec.tip);
       };
       btn.addEventListener("pointerup", (e) => release(e, true));
       btn.addEventListener("pointercancel", (e) => release(e, false));
       // Keyboard activation (Enter/Space) arrives as a click with detail 0.
-      btn.addEventListener("click", (e) => { if (e.detail === 0) onAction(spec.action); });
+      btn.addEventListener("click", (e) => { if (e.detail === 0) onAction(spec.action, spec.tip); });
       grid.appendChild(btn);
     }
     sliceSheet(sheetUrl).then((cut) => {
